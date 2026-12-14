@@ -138,27 +138,64 @@ class ConversationHandler:
         self.skill_registry = skill_registry
         self._current_session_id: Optional[str] = None
 
-    async def _daily_tasks(self, message, session):
-        """Confirm only persisted tasks. Both chat endpoints share this path."""
+    async def _quick_reply(self, message, session):
+        from time import monotonic
+        start = monotonic()
+        harness = AgentHarness(self.llm_resilient, self.tool_registry)
+        reply = await harness.explicit(message)
+        if reply is None:
+            reply = await self._daily_tasks(message)
+            if reply is None:
+                return None
+            harness.trace.update(stop="answer", steps=[{
+                "tool": "daily_tasks", "status": "ok",
+                "ms": round((monotonic() - start) * 1000)
+            }])
+        await self.memory.save_message(ConversationMessage(
+            session_id=session, role="assistant", content=reply, timestamp=datetime.now(),
+            metadata={"harness": harness.trace}))
+        return reply
+
+    async def _task_action(self, day, verb, title):
+        rows = await self.memory.get_tasks_for_date(day, task_type="user")
+        matches = [r for r in rows if r["title"] == title]
+        if len(matches) != 1:
+            return "没找到唯一匹配的任务。请先查「今日待办」，再用完整标题操作。"
+        status = "done" if verb in ("完成", "已完成") else "pending"
+        await self.memory.update_task_status(matches[0]["id"], status)
+        return ("已完成：" if status == "done" else "已恢复为待办：") + title
+
+    async def _daily_tasks(self, message):
         import re
-        import uuid
 
         text = message.strip().strip("*").strip()
-        match = re.fullmatch(r"(?:今日任务|今日待办|今天的任务|今天要做|任务清单)\s*[：:]\s*(.*)", text, re.S)
-        if not match and text.rstrip("？?。") not in {
-            "今日任务", "今日待办", "任务清单", "查看今日任务", "查看今日待办",
-            "今天的任务", "今天有什么任务", "今天有哪些任务", "今天还有哪些任务",
-            "今天要做什么", "今天还有什么任务", "今天的待办", "今天还有什么要做的",
-        }:
+        if text in {"/帮助", "使用帮助"}:
+            return ("今日任务：散步，读书　或　明日待办：整理资料\n"
+                    "今日待办 / 明日待办　查看未完成清单\n"
+                    "完成：散步　或　恢复待办：散步（使用今天的完整标题）\n"
+                    "计算 28×13　或　现在几点了\n"
+                    "/轨迹 查看最近一条回复的工具记录，/进化 查看偏好与反馈用法。\n"
+                    "清单不会自动发通知。")
+        action = re.fullmatch(r"(完成|已完成|恢复待办)[：:]\s*(.+)", text)
+        match = re.fullmatch(
+            r"(?:今日任务|今天的任务|明天的任务|明日任务|明天要做|今天要做|任务清单|今日待办|明日待办|明天待办|今天任务|今天待办)\s*[：:]\s*(.*)", text, re.S)
+        query = re.fullmatch(
+            r"(?:查看|查询|看看)?(?:(?:今天|今日|明天|明日)(?:的|有|还有|有哪些|还有哪些|有什么|还有什么)?"
+            r"(?:任务|待办|要做什么|要做的)|任务清单)[？?。]?", text)
+        if not (action or match or query):
             return None
+        tomorrow = not action and re.sub(r"^(?:查看|查询|看看)", "", text).startswith(("明日", "明天"))
+        label = "明天" if tomorrow else "今天"
+        today = (datetime.now().date() + timedelta(days=int(tomorrow))).isoformat()
         titles = []
         if match:
             for item in re.split(r"[；;、，,\n]", match[1]):
                 title = re.sub(r"^(?:[-*] |\d+[.)]\s+)", "", item.strip()).strip()
                 if title and title not in titles:
                     titles.append(title)
-        today = datetime.now().date().isoformat()
         async with self._task_lock:
+            if action:
+                return await self._task_action(today, action[1], action[2].strip())
             rows = await self.memory.get_tasks_for_date(today, task_type="user")
             existing = {r["title"] for r in rows}
             added = [t for t in titles if t not in existing]
@@ -170,22 +207,20 @@ class ConversationHandler:
         states = {r["title"]: r["status"] for r in rows}
         if not titles:
             titles = [t for t, status in states.items() if status == "pending"]
-            header = f"你今天还有 {len(titles)} 项待办：" if titles else "今天暂时没有未完成的待办。"
+            header = f"你{label}还有 {len(titles)} 项待办：" if titles else f"{label}暂时没有未完成的待办。"
         elif not all(t in states for t in titles):
             header = "没能确认全部写入，请发送「今日待办」核对。"
             titles = []
         elif added:
-            header = f"帮你记下了，今天新增 {len(added)} 项待办。"
+            header = f"帮你记下了，{label}新增 {len(added)} 项待办。"
             if len(titles) > len(added):
                 header += "其余的已经记过了。"
         else:
-            header = "今天已经记过啦，没有重复添加。"
+            header = f"{label}已经记过啦，没有重复添加。"
         reply = "\n".join([header] + [
             f"{i}. {t}" + ("（已完成）" if states[t] == "done" else "")
             for i, t in enumerate(titles, 1)
         ])
-        await self.memory.save_message(ConversationMessage(
-            session_id=session, role="assistant", content=reply, timestamp=datetime.now()))
         return reply
 
     def start_session(self) -> str:
@@ -220,7 +255,7 @@ class ConversationHandler:
         )
         await self.memory.save_message(user_msg)
         if self.lite:
-            receipt = await self._daily_tasks(user_message, turn_session)
+            receipt = await self._quick_reply(user_message, turn_session)
             if receipt:
                 return receipt
 
@@ -373,7 +408,7 @@ class ConversationHandler:
         )
         await self.memory.save_message(user_msg)
         if self.lite:
-            receipt = await self._daily_tasks(user_message, turn_session)
+            receipt = await self._quick_reply(user_message, turn_session)
             if receipt:
                 yield receipt
                 return
@@ -526,7 +561,7 @@ class ConversationHandler:
 
     def _mode_prompt(self):
         if self.lite:
-            return "\n精简部署仅支持明确列出的今日任务与只读工具，未启用主动推送、任务自动完成或改期。"
+            return "\n任务写入由程序负责。可提示发送「今日任务：标题」「明日待办：标题」「完成：完整标题」。你不能承诺替用户执行任务、主动推送或改期。"
         return ""
 
     async def _get_known_facts(self) -> str:

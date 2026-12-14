@@ -51,3 +51,38 @@ def test_cloud_requires_explicit_credentials(monkeypatch):
     monkeypatch.delenv("XIAOBO_API_KEY", raising=False)
     with pytest.raises(ValueError):
         lite.configuration()
+
+
+def test_same_session_different_accounts(tmp_path, monkeypatch):
+    monkeypatch.setenv("XIAOBAI_ACCOUNTS", "xiaobo second")
+    monkeypatch.setenv("XIAOBO_DB", str(tmp_path / "memory.db"))
+    monkeypatch.setattr(lite, "create_llm_provider", lambda _: AsyncMock())
+    with TestClient(lite.app, base_url="http://127.0.0.1") as client:
+        def headers(user):
+            return {"X-Xiaobai-User": user}
+
+        def say(user, text):
+            return client.post("/api/chat", headers=headers(user), json={
+                "message": text, "session_id": "shared", "user_id": "xiaobo"}).json()["reply"]
+
+        history = "/api/chat/history?session_id=shared"
+        assert client.get(history).status_code == 403
+        assert client.get("/chat", headers=headers("unknown")).status_code == 403
+        assert "新增 1" in say("xiaobo", "今日任务：散步")
+        assert client.get(history, headers=headers("second")).json()["messages"] == []
+        assert "散步" not in say("second", "今日待办")
+        assert "散步" in say("xiaobo", "今日待办")
+        assert "已完成" in say("xiaobo", "完成：散步")
+        assert "散步" not in say("xiaobo", "今日待办")
+        assert "已恢复" in say("xiaobo", "恢复待办：散步")
+        assert "新增 1" in say("xiaobo", "明日待办：整理资料")
+        assert "整理资料" not in say("xiaobo", "今日待办")
+        assert "整理资料" in say("xiaobo", "明日待办")
+        assert say("xiaobo", "请用计算器工具计算 28×13，直接告诉我结果。") == "364"
+        assert "calculate" in say("xiaobo", "/轨迹")
+        assert "观察中" in say("xiaobo", "以后先给结论")
+        assert "星期" in say("xiaobo", "现在几点？")
+        assert "已生效" in say("xiaobo", "/反馈 先给结论")
+        assert "已生效" not in say("second", "/进化")
+        assert "已生效" not in say("xiaobo", "/撤回反馈")
+        assert "算式没算出来" in say("xiaobo", "计算 5/0")

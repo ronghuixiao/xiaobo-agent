@@ -11,7 +11,7 @@ import uuid
 from datetime import datetime
 from typing import Optional
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 from src.companion.evolution import is_control
@@ -488,17 +488,17 @@ body {
     <h2>你好，我是小柏</h2>
     <p>从一段新对话开始吧。<br>各段对话共享你的长期记忆和待办。</p>
     <div class="quick-actions">
-      <div class="quick-btn" onclick="sendQuick('今天心情不错')">😊 今天心情不错</div>
-      <div class="quick-btn" onclick="sendQuick('帮我记录一件事')">📝 记录一件事</div>
-      <div class="quick-btn" onclick="sendQuick('最近有什么提醒')">⏰ 最近提醒</div>
-      <div class="quick-btn" onclick="sendQuick('统计')">📊 记忆统计</div>
+      <div class="quick-btn" onclick="sendQuick('/帮助')">📖 使用帮助</div>
+      <div class="quick-btn" onclick="sendQuick('今日待办')">📝 今日待办</div>
+      <div class="quick-btn" onclick="sendQuick('明日待办')">📅 明日待办</div>
+      <div class="quick-btn" onclick="sendQuick('/进化')">🌱 我的反馈</div>
     </div>
   </div>
 </div>
 
 <div class="input-area">
   <div class="input-wrapper">
-    <textarea id="msg-input" rows="1" placeholder="输入消息..." 
+    <textarea id="msg-input" rows="1" placeholder="和小柏聊聊，或输入 今日任务：读书，跑步"
       oninput="autoResize(this)" onkeydown="handleKey(event)"></textarea>
     <button id="send-btn" onclick="sendMessage()">➤</button>
   </div>
@@ -789,31 +789,44 @@ def create_chat_router(*, auto_complete=True) -> APIRouter:
     """创建聊天 API 路由"""
     router = APIRouter(tags=["chat"])
 
+    def account(request):
+        state = request.app.state
+        if not hasattr(state, "accounts"):
+            return "xiaobo", _handler, _memory
+        name = request.headers.get("x-xiaobai-user") if state.proxy_auth else "xiaobo"
+        if name not in state.accounts:
+            raise HTTPException(status_code=403, detail="Account unavailable")
+        return name, *state.accounts[name]
+
     @router.get("/chat", response_class=HTMLResponse)
-    async def chat_page():
+    async def chat_page(request: Request):
         """聊天页面"""
-        return CHAT_HTML
+        name, _, _ = account(request)
+        if name == "xiaobo":
+            return CHAT_HTML
+        return CHAT_HTML.replace("'xiaobo_session_", f"'{name}:xiaobo_session_")
 
     @router.post("/api/chat", response_model=ChatResponse)
-    async def chat_send(req: ChatRequest):
+    async def chat_send(req: ChatRequest, request: Request):
         """发送消息并获取回复（非流式，兼容旧客户端）"""
-        if not _handler:
+        _, handler, memory = account(request)
+        if not handler:
             return {"error": "聊天模块未初始化"}, 500
 
         # 整个请求持有自己的会话编号，避免其他请求在 await 期间覆盖它。
         session_id = req.session_id or str(uuid.uuid4())
 
         # 先检测任务列表（在LLM回复前，确保任务状态已更新）
-        if _detect_task_list and not is_control(req.message):
+        if not hasattr(request.app.state, "accounts") and _detect_task_list and not is_control(req.message):
             await _detect_task_list(req.message)
         
-        reply = await _handler.handle_message(req.message, session_id=session_id)
+        reply = await handler.handle_message(req.message, session_id=session_id)
         
         # 检测任务完成
         import logging
         if auto_complete and not is_control(req.message):
             from src.utils.task_detector import detect_task_completion_sync
-            detect_task_completion_sync(req.message, _handler.llm, logging.getLogger(__name__))
+            detect_task_completion_sync(req.message, handler.llm, logging.getLogger(__name__))
         
         return ChatResponse(
             reply=reply,
@@ -821,17 +834,18 @@ def create_chat_router(*, auto_complete=True) -> APIRouter:
         )
 
     @router.post("/api/chat/stream")
-    async def chat_stream(req: ChatRequest):
+    async def chat_stream(req: ChatRequest, request: Request):
         """发送消息并获取流式回复（SSE）"""
         from fastapi.responses import StreamingResponse
         
-        if not _handler:
+        _, handler, memory = account(request)
+        if not handler:
             return {"error": "聊天模块未初始化"}, 500
 
         session_id = req.session_id or str(uuid.uuid4())
         
         # 先检测任务列表（在LLM回复前，确保任务状态已更新）
-        if _detect_task_list and not is_control(req.message):
+        if not hasattr(request.app.state, "accounts") and _detect_task_list and not is_control(req.message):
             await _detect_task_list(req.message)
         
         async def event_generator():
@@ -841,13 +855,13 @@ def create_chat_router(*, auto_complete=True) -> APIRouter:
             yield f"data: {json.dumps({'type': 'session', 'session_id': session_id})}\n\n"
             
             # 流式生成回复
-            async for chunk in _handler.stream_handle_message(req.message, session_id=session_id):
+            async for chunk in handler.stream_handle_message(req.message, session_id=session_id):
                 yield f"data: {json.dumps({'type': 'chunk', 'content': chunk})}\n\n"
             
             # 检测任务完成
             if auto_complete and not is_control(req.message):
                 from src.utils.task_detector import detect_task_completion_sync
-                detect_task_completion_sync(req.message, _handler.llm, logging.getLogger(__name__))
+                detect_task_completion_sync(req.message, handler.llm, logging.getLogger(__name__))
             
             # 发送完成信号
             yield f"data: {json.dumps({'type': 'done'})}\n\n"
@@ -863,12 +877,13 @@ def create_chat_router(*, auto_complete=True) -> APIRouter:
         )
 
     @router.get("/api/chat/history")
-    async def chat_history(limit: int = 30, session_id: Optional[str] = None):
+    async def chat_history(request: Request, limit: int = 30, session_id: Optional[str] = None):
         """获取对话历史"""
-        if not _memory or not session_id:
+        _, handler, memory = account(request)
+        if not memory or not session_id:
             return {"messages": []}
 
-        messages = await _memory.get_messages(session_id=session_id, limit=max(1, min(limit, 200)))
+        messages = await memory.get_messages(session_id=session_id, limit=max(1, min(limit, 200)))
         # get_messages 返回 DESC（最新在前），聊天界面需要 ASC（旧的在前）
         messages = list(reversed(messages))
         return {

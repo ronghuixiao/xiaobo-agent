@@ -62,7 +62,9 @@ async def test_web_only_uses_user_text(monkeypatch, stream):
     monkeypatch.setattr(task_detector, "detect_task_completion_sync", detect)
     route = "/api/chat/stream" if stream else "/api/chat"
     endpoint = next(r.endpoint for r in chat.create_chat_router().routes if r.path == route)
-    response = await endpoint(chat.ChatRequest(message="我还没取"))
+    from fastapi import FastAPI
+    http = chat.Request({"type": "http", "app": FastAPI()})
+    response = await endpoint(chat.ChatRequest(message="我还没取"), http)
     if stream:
         assert len([chunk async for chunk in response.body_iterator]) == 3
     assert [c.args[0] for c in detect.call_args_list] == ["我还没取"]

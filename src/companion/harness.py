@@ -37,12 +37,54 @@ class AgentHarness:
         tool = self.registry.get(name)
         if not tool or not isinstance(args, dict):
             raise ValueError
+        if any(p.required and not args.get(p.name) for p in tool.parameters):
+            raise ValueError
         allowed = {p.name for p in tool.parameters}
         if set(args) - allowed or any(not isinstance(v, str) or len(v) > 256 for v in args.values()):
             raise ValueError
         # Normalize defaults before looking for duplicate calls.
         return name, {p.name: args.get(p.name, p.default) for p in tool.parameters
                       if p.name in args or p.default is not None}
+
+    async def explicit(self, message):
+        """Recognize unambiguous user requests without relying on model JSON."""
+        if not self.registry or self.max_calls < 1:
+            return None
+        text = message.strip().rstrip("。？?!！")
+        calc = re.fullmatch(
+            r"(?:请)?(?:帮我)?(?:用|调用)?(?:计算器(?:工具)?)?(?:计算|算一下|算算|算|/计算)?"
+            r"[\s：:]*([0-9().+\-*/%×÷ ]{1,256})(?:等于多少|是多少|[，,]直接告诉我结果|[，,]只用数字回答)?", text)
+        if calc and re.search(r"[0-9)]\s*[+\-*/%×÷]", calc[1]) and (
+            re.search(r"算", text) or not re.fullmatch(r"\d{4}-\d{1,2}-\d{1,2}", text)
+        ):
+            name = "calculate"
+            args = {"expression": calc[1].strip().replace("×", "*").replace("÷", "/")}
+        elif text in {"现在几点", "现在几点了", "今天几号", "今天星期几", "现在时间", "/时间"}:
+            name, args = "get_time", {"format": "full"}
+        else:
+            return None
+        step = {"tool": name, "status": "timeout"}
+        self.trace["steps"].append(step)
+        start = monotonic()
+        try:
+            result = await asyncio.wait_for(self.registry.execute(name, args), self.tool_seconds)
+        except TimeoutError:
+            self.trace["stop"] = "tool_timeout"
+            return "工具超时了，暂时没拿到结果。"
+        finally:
+            step["ms"] = round((monotonic() - start) * 1000)
+        if not result.success:
+            step["status"] = "error"
+            self.trace["stop"] = "tool_error"
+            return "算式没算出来，请检查数字、括号或除数。"
+        step["status"] = "ok"
+        self.trace["stop"] = "answer"
+        if name == "calculate":
+            value = result.data["result"]
+            if isinstance(value, float) and value.is_integer() and abs(value) < 2**53:
+                return str(int(value))
+            return str(value)
+        return result.data["display"] + " " + result.data["weekday"]
 
     async def _generate(self, messages, temperature, stream):
         if stream:
@@ -54,12 +96,12 @@ class AgentHarness:
     async def run(self, messages, temperature, *, stream=False):
         messages = list(messages)
         seen = set()
+        deadline = monotonic() + self.model_seconds
         while True:
             self.trace["model_rounds"] += 1
             parts = []
             decided = False
             plain = not self.registry
-            deadline = monotonic() + self.model_seconds
             chunks = self._generate(messages, temperature, stream)
             try:
                 while True:

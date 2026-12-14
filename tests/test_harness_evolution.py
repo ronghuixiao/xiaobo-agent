@@ -123,3 +123,14 @@ async def test_automatic_correction_expires_on_tool_success(memory_db, test_sett
     assert "临时工具纠偏" not in await handler.handle_message("/进化")
     await handler.handle_message("谢谢")
     assert handler.llm_resilient.chat.await_args.kwargs["temperature"] == 0.7
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("帮我算一下 36÷6", "6"), ("计算 1/4", "0.25"),
+    ("2026-12-15", None), ("别算 3+4", None), ("我喜欢星期五", None),
+])
+async def test_direct_tool_routing(memory_db, text, expected):
+    h = AgentHarness(None, build_registry(memory_db))
+    assert await h.explicit(text) == expected
+    assert h.trace["model_rounds"] == 0
+    assert len(h.trace["steps"]) == int(expected is not None)

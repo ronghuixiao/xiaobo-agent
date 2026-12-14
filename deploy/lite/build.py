@@ -16,7 +16,7 @@ MODULES = {
     "src/tools": "__init__ base executor registry",
     "src/tools/builtin": "__init__ time_tool memory_tool calculator task_query",
 }
-ASSETS = ["api.env.example", "ollama.env.example", "requirements.txt", "xiaobo-lite.service", "README.md"]
+ASSETS = ["evaluate.py", "api.env.example", "ollama.env.example", "requirements.txt", "xiaobo-lite.service", "README.md"]
 
 
 def build(output):

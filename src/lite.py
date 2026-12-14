@@ -1,12 +1,14 @@
-"""Single-owner, loopback-only chat service. Does not load the daemon configuration."""
+"""Account-scoped, loopback-only chat service. Does not load the daemon configuration."""
 import os
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
+from pathlib import Path
+import re
 
 from fastapi import FastAPI
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from config.settings import Settings
-from src.api.chat import create_chat_router, init_chat
+from src.api.chat import create_chat_router
 from src.companion.handler import ConversationHandler
 from src.llm.factory import create_llm_provider
 from src.memory.database import MemoryDatabase
@@ -35,18 +37,28 @@ def configuration():
 
 @asynccontextmanager
 async def lifespan(app):
-    settings = configuration()
-    memory = MemoryDatabase(settings.memory.db_path)
-    llm = create_llm_provider(settings.llm)
-    try:
-        await memory.initialize()
-        handler = ConversationHandler(settings, llm, memory, build_registry(memory), lite=True)
-        init_chat(handler, memory)
+    accounts = os.environ.get("XIAOBAI_ACCOUNTS", "").split()
+    if len(accounts) != len(set(accounts)) or any(
+        not re.fullmatch("[a-z][a-z0-9_-]{0,31}", name) for name in accounts
+    ):
+        raise ValueError("Invalid account configuration")
+    app.state.accounts = {}
+    app.state.proxy_auth = bool(accounts)
+    async with AsyncExitStack() as stack:
+        for name in accounts or ["xiaobo"]:
+            settings = configuration()
+            path = Path(settings.memory.db_path).expanduser()
+            if name != "xiaobo":
+                path = path.parent / "accounts" / name / "memory.db"
+            settings.memory.db_path = str(path)
+            memory = MemoryDatabase(str(path))
+            llm = create_llm_provider(settings.llm)
+            stack.push_async_callback(llm.close)
+            await memory.initialize()
+            stack.push_async_callback(memory.close)
+            handler = ConversationHandler(settings, llm, memory, build_registry(memory), lite=True)
+            app.state.accounts[name] = (handler, memory)
         yield
-    finally:
-        init_chat(None, None)
-        await memory.close()
-        await llm.close()
 
 
 app = FastAPI(lifespan=lifespan, openapi_url=None)
