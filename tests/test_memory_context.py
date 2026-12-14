@@ -4,7 +4,7 @@
 """
 import pytest
 from datetime import datetime, timedelta
-from src.memory.database import MemoryDatabase, ExtractedFact
+from src.memory.database import ExtractedFact
 
 
 def _make_fact(subject="学姐", content="给学姐发送活动统计", event_time="2025-07-15", created_at=None):
@@ -28,11 +28,9 @@ class TestKnownFactsIncludeAll:
     """测试 _get_known_facts 包含所有事实（带日期）"""
 
     @pytest.mark.asyncio
-    async def test_all_facts_included_regardless_of_age(self, tmp_path):
+    async def test_all_facts_included_regardless_of_age(self, memory_db):
         """超过7天的事实也应该被包含"""
-        db_path = str(tmp_path / "test.db")
-        db = MemoryDatabase(db_path)
-        await db.initialize()
+        db = memory_db
 
         # 插入一个30天前的事实
         old_time = datetime.now() - timedelta(days=30)
@@ -44,11 +42,9 @@ class TestKnownFactsIncludeAll:
         assert any("学姐" in f.subject for f in facts)
 
     @pytest.mark.asyncio
-    async def test_facts_have_event_time(self, tmp_path):
+    async def test_facts_have_event_time(self, memory_db):
         """事实应包含 event_time 日期信息"""
-        db_path = str(tmp_path / "test.db")
-        db = MemoryDatabase(db_path)
-        await db.initialize()
+        db = memory_db
 
         fact = _make_fact(event_time="2025-07-15")
         await db.save_fact(fact)
@@ -72,11 +68,9 @@ class TestKnownFactsFormatting:
     """测试 known_facts 格式包含日期"""
 
     @pytest.mark.asyncio
-    async def test_facts_include_date_in_output(self, tmp_path):
+    async def test_facts_include_date_in_output(self, memory_db):
         """格式化输出中应包含日期"""
-        db_path = str(tmp_path / "test.db")
-        db = MemoryDatabase(db_path)
-        await db.initialize()
+        db = memory_db
 
         fact = _make_fact(event_time="2025-07-15")
         await db.save_fact(fact)

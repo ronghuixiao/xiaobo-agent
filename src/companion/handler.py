@@ -175,6 +175,8 @@ class ConversationHandler:
                     "完成：散步　或　恢复待办：散步（使用今天的完整标题）\n"
                     "计算 28×13　或　现在几点了\n"
                     "/轨迹 查看最近一条回复的工具记录，/进化 查看偏好与反馈用法。\n"
+                    "/记住 饮品=红茶　或　/记住 7天 目标=复习\n"
+                    "/记忆 查看手动记忆，/忘记 饮品 停用该主题。/回忆 关键词 查原话。\n"
                     "清单不会自动发通知。")
         action = re.fullmatch(r"(完成|已完成|恢复待办)[：:]\s*(.+)", text)
         match = re.fullmatch(
@@ -241,6 +243,10 @@ class ConversationHandler:
         6. 异步提取信息
         """
         turn_session = session_id or self._current_session_id or self.start_session()
+        if self.lite and hasattr(self.memory, "managed"):
+            answer = await self.memory.managed.command(user_message)
+            if answer is not None:
+                return answer
         if is_control(user_message):
             reply = await control(self.memory, turn_session, user_message)
             return reply
@@ -393,6 +399,11 @@ class ConversationHandler:
         6. 最后保存完整回复并提取信息
         """
         turn_session = session_id or self._current_session_id or self.start_session()
+        if self.lite and hasattr(self.memory, "managed"):
+            answer = await self.memory.managed.command(user_message)
+            if answer is not None:
+                yield answer
+                return
         if is_control(user_message):
             reply = await control(self.memory, turn_session, user_message)
             yield reply
@@ -623,6 +634,8 @@ class ConversationHandler:
             limit=self.settings.memory.max_context_messages,
         )
 
+        if self.lite and hasattr(self.memory, "managed"):
+            messages = await self.memory.managed.filtered(messages)
         if not messages:
             return "（这是新的对话）"
 
@@ -667,10 +680,15 @@ class ConversationHandler:
 
             # 1. 两路检索都只看历史用户消息。内容相同的旧消息仍是有效历史。
             messages = await self.memory.get_messages(limit=500)
+            if self.lite and hasattr(self.memory, "managed"):
+                messages = await self.memory.managed.filtered(messages)
             msg_map = {
                 m.id: m for m in messages if m.role == "user" and m.id != current_id
             }
             if self.lite:
+                if hasattr(self.memory, "managed"):
+                    hits, _ = await self.memory.managed.rank(query, {k:m.content for k,m in msg_map.items()})
+                    return "\n".join(msg_map[k].content[:100] for k in hits) or "（暂无相关记忆）"
                 from src.memory.bm25 import BM25
                 if not msg_map:
                     return "（暂无相关记忆）"

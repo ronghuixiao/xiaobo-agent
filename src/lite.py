@@ -12,6 +12,7 @@ from src.api.chat import create_chat_router
 from src.companion.handler import ConversationHandler
 from src.llm.factory import create_llm_provider
 from src.memory.database import MemoryDatabase
+from src.memory.managed import ManagedMemory
 from src.tools.builtin import build_registry
 
 
@@ -42,6 +43,10 @@ async def lifespan(app):
         not re.fullmatch("[a-z][a-z0-9_-]{0,31}", name) for name in accounts
     ):
         raise ValueError("Invalid account configuration")
+    encoder = None
+    if path := os.environ.get("XIAOBAI_BGE"):
+        from src.memory.dense import Encoder
+        encoder = Encoder(path)
     app.state.accounts = {}
     app.state.proxy_auth = bool(accounts)
     async with AsyncExitStack() as stack:
@@ -56,6 +61,8 @@ async def lifespan(app):
             stack.push_async_callback(llm.close)
             await memory.initialize()
             stack.push_async_callback(memory.close)
+            memory.managed = ManagedMemory(memory, encoder)
+            await memory.managed.start()
             handler = ConversationHandler(settings, llm, memory, build_registry(memory), lite=True)
             app.state.accounts[name] = (handler, memory)
         yield

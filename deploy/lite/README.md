@@ -9,7 +9,7 @@
 | API | Python 服务和 SQLite | 使用自己信任的 HTTPS 兼容服务和全新密钥。对话、选中记忆和工具结果可能发送给服务商，抽取信息也会调用模型，可能计费。 |
 | Ollama | 另需本机的 Ollama 与已安装的本地模型 | 只访问 127.0.0.1:11434，模板中的模型名可替换。4 GB 主机需要测内存和延迟，先保持单并发。服务启动不代表模型已就绪。 |
 
-两种模式都使用关键词检索，避免常驻额外的向量模型。包含聊天、会话切换、反馈、四个只读工具和“今日任务”清单录入。未启用微信、飞书、主动推送、仪表盘、自动完成和批量改期。单人各对话共享长期资料和任务，反馈只影响当前会话。浏览器仅保存会话编号。
+默认使用关键词检索。配置 XIAOBAI_BGE 可在本机加入中文向量召回。包含聊天、会话切换、反馈、四个只读工具和“今日任务”清单录入。未启用微信、飞书、主动推送、仪表盘、自动完成和批量改期。单人各对话共享长期资料和任务，反馈只影响当前会话。浏览器仅保存会话编号。
 
 ## 重装后首次部署
 
@@ -73,3 +73,39 @@ curl --fail http://127.0.0.1:8088/health
 ## 验证
 
 部署目录运行 `.venv/bin/python -m deploy.lite.evaluate`。需 Ollama 和对应模型。临时数据库和合成问题独立于生产数据。AGENT 检查明确指令的回复与轨迹，MODEL 检查单标签分类。最后一列为毫秒，包含请求开销。首次加载可能较慢。
+
+## Xiaobai v3 · 混合检索与可控记忆
+
+服务环境安装 numpy、tokenizers，实测 Python 3.14、numpy 2.5.5、tokenizers 0.23.3。保留 requirements.txt 的既有依赖。在模型目录放同版本 tokenizer.json 和 model.safetensors，校验权重 SHA256，限制目录仅管理员可写。训练基座无需加入线上服务。运行前设置环境变量 XIAOBAI_BGE 指向 BGE 绝对目录，OPENBLAS_NUM_THREADS=1，TOKENIZERS_PARALLELISM=false。首次使用前做好 SQLite 一致性备份，重启时为每个账号添加 xb_notes 和 xb_vectors。未配置模型时使用 BM25，模型初始化失败需修复路径或撤销变量后重启。运行时向量查询异常或超过四秒回退 BM25。若要恢复原版本，请一并恢复原代码和环境配置，新增表可保留。
+
+| 组件 | 权重来源 | SHA256 |
+| --- | --- | --- |
+| 检索 | [BAAI/bge-small-zh-v1.5](https://huggingface.co/BAAI/bge-small-zh-v1.5/blob/main/model.safetensors) | 354763b9b1357bc9c44f62c6be2276321081ed2567773608c0d0785b61d5a026 |
+| 离线路由 | [Qwen/Qwen2.5-0.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct/blob/main/model.safetensors) | fdf756fa7fcbe7404d5c60e26bff1a0c8b8aa1f72ced49e7dd0210fe288fb7fe |
+
+在聊天里用 /记住 饮品=红茶 或 /记住 7天 目标=复习 明确写入。/记忆 查看有效手动主题，/忘记 饮品 停用，/回忆 关键词 检索最近历史。只压制含相同主题文本的历史与自动事实，不能保证消除同义表达。停用或到期不等同于删除聊天、备份和所有向量，过期值仍保存在手动表，直到更新或明确忘记。
+
+### 云端复现
+
+在项目根目录使用包含应用依赖和上述两个额外包的环境，设置 XIAOBAI_BGE，预先在回环 Ollama 启动 qwen2.5:1.5b。仅评测合成数据。前两条训练命令在各自空目录执行，防止覆盖同名适配器。QWEN_DIR 由运行者指定。生产单独启动原来的 src.lite:app。
+
+~~~bash
+export PYTHONPATH="$PWD"
+export OPENBLAS_NUM_THREADS=2
+mkdir experiment1 experiment2
+(cd experiment1 && python -m deploy.lite.train_router "$QWEN_DIR")
+(cd experiment2 && python -m deploy.lite.round2 "$QWEN_DIR")
+export OPENBLAS_NUM_THREADS=1
+python -m deploy.lite.bench
+python -m deploy.lite.baselines
+~~~
+
+训练输出 router.npz 和 router.json。adapter 是自定义 NumPy 的最后一层 MLP down_proj 低秩增量 A、B 和验证集选中步数。仅适配本实验，不是 PEFT 或 Ollama 直接加载的格式。冻结基座，只缓存最后一个输入位置的下投影输入及残差，按六个单 token 候选计算交叉熵。手写前向和梯度，未与 Transformers 做逐层数值对齐。测试数据用于比较，不参与优化或选步。当前仅做离线研究，未给实验分类器任何线上执行权限。
+
+详细分母、混淆矩阵和逐题检索排名见 [实验记录](metrics-v3.json)。分类顺序为计算、时间、日程、记忆、闲聊、澄清。false_calls 表示后两类样例被预测为前四类的数量，评测不执行这些预测。自由生成标签与六标签受限解码的结果需分列。
+
+### 2026-12-15 云端合成评测
+
+- retrieval 中 1 为关键词，2 为同义改写，每组 20 题，同一份 20 条原话。rank 0 表示前五未命中。改写组 BM25 和混合的前五命中分别为 15 和 20，MRR@5 为 0.5975 和 0.9000。混合改写组已经预热，检索中位耗时 58.1 ms，不含生成。
+- 第一轮 48/12/24，受限标签解码正确 2→8，非工具样例误判 5→7，保留失败实验。第二轮 120/12/36，新增训练表述，换用新的留出集。两轮之间不能直接计算增益。第二轮内，原始六标签读出 3/36，低秩微调 33/36。基线异常低，尚未和官方实现做数值对齐，不作为原模型一般能力结论。
+- 第二轮同一集合，BGE 类中心分类也达到 33/36。12 条非工具意图中 LoRA 和类中心分别误报 0 和 1。Ollama 1.5B 自由输出标签 16/36，误报 5。解码方式和模型均不同，仅作参考。小样本不能证明 LoRA 全面优于更轻的分类器。保持线上明确指令和受控工具链路，未自动替换路由。

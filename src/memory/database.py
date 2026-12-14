@@ -342,7 +342,7 @@ class MemoryDatabase:
         cursor = await self._db.execute(query, params)
         rows = await cursor.fetchall()
 
-        return [
+        result = [
             ExtractedFact(
                 id=row["id"],
                 fact_type=row["fact_type"],
@@ -357,6 +357,21 @@ class MemoryDatabase:
             )
             for row in rows
         ]
+        if active_only and hasattr(self, "managed"):
+            notes = await self.managed.notes()
+            blocked = [row["topic"].casefold() for row in notes]
+            result = [f for f in result if not any(
+                k in (f.subject+" "+f.content).casefold() for k in blocked)]
+            manual = [
+                ExtractedFact(id="note:"+r["topic"], fact_type="preference",
+                              subject=r["topic"], content=r["body"],
+                              updated_at=datetime.fromtimestamp(r["changed"]))
+                for r in notes if self.managed.active(r) and
+                (not fact_type or fact_type == "preference") and
+                (not subject or subject in r["topic"])
+            ]
+            result = (manual+result)[:limit]
+        return result
 
     async def search_facts(self, keyword: str, limit: int = 20) -> List[ExtractedFact]:
         """关键词搜索事实"""
