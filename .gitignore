@@ -17,6 +17,18 @@ venv/
 # 配置（包含密钥）
 config/config.yaml
 config/*.local
+config/*.yaml.bak*
+.env
+.env.*
+!.env.example
+.xiaobo-agent/
+wechat_token
+*.pem
+*.key
+tests/eval/可信评测/data/
+tests/eval/可信评测/golden/
+tests/eval/可信评测/cache/
+tests/eval/可信评测/reports/
 
 # 日志
 logs/
