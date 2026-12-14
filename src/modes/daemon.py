@@ -128,48 +128,18 @@ async def daemon_mode(settings):
         except Exception as e:
             logger.error(f"主动提醒检查失败: {e}")
 
-    # 任务到期提醒（每30分钟）
     async def check_pending_task_reminders():
-        from datetime import datetime as _dt
-        try:
-            now = _dt.now()
-            today = now.strftime("%Y-%m-%d")
-            pending = await task_mgr.get_pending_tasks_with_time(today)
-            for task in pending:
-                task_id, task_date, task_time, task_title = task["id"], task["date"], task["time"], task["title"]
-                # 跳过没有时间的任务
-                if not task_time or not task_time.strip():
-                    continue
-                task_dt = _dt.strptime(f"{task_date} {task_time}", "%Y-%m-%d %H:%M")
-                diff_minutes = (task_dt - now).total_seconds() / 60
-                if -30 <= diff_minutes <= 30:
-                    reminder_key = f"task_reminder_{task_id}_{today}"
-                    if reminder_key in scheduler._last_run:
-                        continue
-                    if diff_minutes > 5:
-                        msg = f"📋 {task_title} 将在 {int(diff_minutes)} 分钟后开始 ({task_time})"
-                    elif diff_minutes > -5:
-                        msg = f"⏰ 现在是：{task_title} ({task_time})"
-                    else:
-                        msg = f"📌 提醒：{task_title} 已过 {int(abs(diff_minutes))} 分钟 ({task_time})"
-                    await send_to_user(msg)
-                    from src.memory.base import ConversationMessage as _CM
-                    await memory.save_message(_CM(
-                        session_id="proactive",
-                        role="assistant",
-                        content=msg,
-                        timestamp=now,
-                    ))
-                    scheduler._last_run[reminder_key] = now.date()
-                    if -5 <= diff_minutes <= 5:
-                        await task_mgr.update_task_status(task_id, "done")
-        except Exception as e:
-            logger.error(f"task reminder check failed: {e}")
+        from datetime import datetime
+        from src.companion.reminders import notify_due_tasks
+
+        now = datetime.now()
+        tasks = await memory.get_pending_tasks_with_time(now.date().isoformat())
+        await notify_due_tasks(tasks, now, send_to_user, scheduler._last_run, memory)
 
     scheduler.schedule_daily("daily_report", settings.companion.daily_report_hour, settings.companion.daily_report_minute, daily_report_task)
     scheduler.schedule_daily("morning_checkin", 8, 0, morning_checkin)
     scheduler.schedule_interval("proactive_check", 4 * 3600, proactive_check)
-    scheduler.schedule_interval("task_reminder_check", 30 * 60, check_pending_task_reminders)
+    scheduler.schedule_interval("task_reminder_check", 60, check_pending_task_reminders)
 
     # 每日记忆巩固（凌晨3点）
     async def memory_consolidation():
@@ -353,22 +323,16 @@ async def daemon_mode(settings):
         logger.warning("📱 飞书已启用但未配置 app_id，请检查 config.yaml")
 
     # === send_to_user（必须在 wechat_conn/feishu_conn 之后定义）===
-    async def send_to_user(msg: str):
-        """发送消息给用户（优先飞书，其次微信）"""
-        if feishu_conn and settings.feishu.owner_id:
-            try:
-                await feishu_conn.broadcast(settings.feishu.owner_id, msg)
-                logger.info(f"📤 主动提醒已发送(飞书): {msg[:50]}...")
-            except Exception as e:
-                logger.error(f"飞书发送提醒失败: {e}")
-        elif wechat_conn and settings.wechat.owner_id:
-            try:
-                await wechat_conn.broadcast(settings.wechat.owner_id, msg)
-                logger.info(f"📤 主动提醒已发送(微信): {msg[:50]}...")
-            except Exception as e:
-                logger.error(f"微信发送提醒失败: {e}")
-        else:
-            logger.warning(f"无法发送提醒（飞书/微信均未连接）: {msg[:50]}...")
+    async def send_to_user(msg: str) -> bool:
+        """仅在渠道明确接受消息后记录成功。"""
+        try:
+            if feishu_conn and settings.feishu.owner_id:
+                return bool(await feishu_conn.broadcast(settings.feishu.owner_id, msg))
+            if wechat_conn and settings.wechat.owner_id:
+                return bool(await wechat_conn.broadcast(settings.wechat.owner_id, msg))
+        except Exception:
+            logger.exception("提醒发送失败")
+        return False
 
     # === 启动所有服务 ===
     # === 飞书消息处理 ===

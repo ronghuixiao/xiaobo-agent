@@ -106,7 +106,9 @@ class TestCommandDispatcher:
     async def test_task_completion_after_reply(self, dispatcher):
         """测试对话后触发任务完成检测"""
         await dispatcher.dispatch("做完了写代码的任务")
-        assert dispatcher.task_mgr.detect_task_completion.call_count == 2
+        dispatcher.task_mgr.detect_task_completion.assert_called_once_with(
+            "做完了写代码的任务", dispatcher.llm
+        )
 
     @pytest.mark.asyncio
     async def test_is_known_command(self, dispatcher):

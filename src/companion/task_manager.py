@@ -146,7 +146,7 @@ class TaskManager:
                             logger.info(f"🔍 解析到完成任务: {completed_tasks}")
 
                             for task in completed_tasks:
-                                if task.get("completed") and task.get("task_id"):
+                                if isinstance(task, dict) and task.get("completed") is True and task.get("task_id"):
                                     task_id = task["task_id"]
                                     if any(t["id"] == task_id for t in pending_tasks):
                                         await db.update_task_status(task_id, "done")

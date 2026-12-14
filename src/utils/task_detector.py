@@ -77,7 +77,7 @@ def detect_task_completion_sync(
                         
                         # 更新任务状态
                         for task in completed_tasks:
-                            if task.get("completed") and task.get("task_id"):
+                            if isinstance(task, dict) and task.get("completed") is True and task.get("task_id"):
                                 task_id = task["task_id"]
                                 # 验证任务ID是否在pending列表中
                                 if any(t[0] == task_id for t in pending_tasks):

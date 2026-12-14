@@ -90,9 +90,8 @@ class CommandDispatcher:
         # 2. 调用对话处理器
         response = await self.handler.handle_message(content)
 
-        # 3. 检测任务完成
+        # 只从用户原话判断完成，助手的推测不能作为完成凭据。
         if self.task_mgr and self.llm:
             self.task_mgr.detect_task_completion(content, self.llm)
-            self.task_mgr.detect_task_completion(response, self.llm)
 
         return response

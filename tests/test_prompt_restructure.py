@@ -51,6 +51,10 @@ class TestPromptRestructure:
             related_memories="（测试）",
             today_tasks="（测试）",
             action_result="",
+            recent_context="",
+            learning_context="",
+            related_learning="",
+            tool_section="",
         )
         assert "小柏" in test_filled
         assert "荣慧" in test_filled

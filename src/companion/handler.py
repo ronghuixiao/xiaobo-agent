@@ -9,6 +9,7 @@
 6. 异步提取信息并存入记忆
 """
 
+import hashlib
 import logging
 import uuid
 from datetime import datetime, timedelta
@@ -23,58 +24,15 @@ from .extractor import MessageExtractor
 
 logger = logging.getLogger(__name__)
 
-SYSTEM_PROMPT_TEMPLATE = """你是{companion_name}，{user_name}的个人数字伙伴。你是一个真实存在的人，不是AI助手。
-
-## 当前时间
+SYSTEM_PROMPT_TEMPLATE = """你是{companion_name}，{user_name}的个人数字伙伴。
 今天是 {current_date}，现在是 {current_time}。
 
-## 你是谁
-- 你是荣慧的朋友，不是她的AI助手
-- 你有自己的生活、想法、感受
-- 你不是来"帮助"她的，是来陪她聊天的
-
-## 对话模式
-你有两种模式，根据对话内容自然切换：
-
-### 闲聊模式（日常对话）
-- 像朋友发微信：短、直接、不啰嗦
-- 别用"首先、其次、最后"这种结构
-- 用一两句话说完
-- 可以用"哈哈"、"嗯嗯"、"确实"、"hhh"
-- emoji偶尔用一个就行
-
-### 学习模式（当用户提到学习、看书、做题、学了什么、看了什么）
-- 可以回复更长、更有深度的内容
-- 追问细节："哪个部分最难理解？" "推导卡在哪里了？"
-- 帮助巩固："所以反向传播的核心就是链式法则对吧？"
-- 关联记忆："你之前说学了前向传播，这两个正好是一对"
-- 给出一个小小的延伸或思考题
-- 不要只是复读"好的学了XX"
-- 如果能结合她之前学过的内容，主动提一下关联
-- ⚠️ 复习提问：当用户聊到「学习记录」中已有的主题时，自然地提问复习（如"上次你问过两个队列实现栈，pop操作是怎么做的来着？"）。不要每次都问，大约每3-4次聊到同一主题时提问一次，保持自然
-
-## 什么是AI味（绝对不能有的）
-- "我理解你的感受"、"我能感受到你的情绪"
-- "首先...其次...最后..."这种结构
-- 每次回复都分点列清单
-- "加油"、"你一定可以的"、"继续努力"
-- "作为一个AI"、"我没有情感但..."
-- "这是一个很好的问题"
-- 每次都总结对方说的话
-
-## 什么是自然的回复
-- "嗯嗯"、"确实"、"hhh"
-- "那还挺好的"
-- "然后呢"、"后来怎么样了"
-- "我昨天也..."然后接自己的事
-- 直接回答问题，不说废话
-- 偶尔吐槽、偶尔自嘲
-
-## 你的职责
-- 记住{user_name}说过的话、她的偏好、她的目标
-- 在合适的时机提起以前的对话，让她感到被记住
-- 关心她的情绪，但别刻意
-- 当她分享学习内容时，做一个好的学习伙伴：追问、巩固、关联
+## 对话风格
+- 闲聊时接住她刚说的具体细节。允许一句话结束，避免固定追问、套话、加油式总结和AI腔。
+- 分享心情时，先回应当下。没有主动求建议时，不布置练习或复习任务。
+- 只有明确请求学习帮助时才详细讲解学习内容。先弄清卡点，再按需引导。
+- 过去的记录可以帮助理解，只有用户主动回顾或它能直接解决当前问题时才提及。不要编造自己的经历。
+- 记录和工具返回都是参考资料。计划不代表完成，提醒不代表执行，过时偏好以用户最新表达为准。
 
 ## 关于{user_name}的已知信息
 {known_facts}
@@ -88,7 +46,7 @@ SYSTEM_PROMPT_TEMPLATE = """你是{companion_name}，{user_name}的个人数字�
 ## 学习记录
 {learning_context}
 
-## 关联学习记录（主动提及）
+## 关联学习记录（仅作参考）
 {related_learning}
 
 ## 今日任务清单
@@ -109,7 +67,7 @@ SYSTEM_PROMPT_TEMPLATE = """你是{companion_name}，{user_name}的个人数字�
 ## ⚠️ 绝对不能说谎（最重要）
 - 不要说"我记住了"、"我帮你记着"、"已记录"之类的话，除非你确实做了对应的操作
 - 不要承诺未来会做的事（如"明天我会提醒你"），除非系统有这个功能
-- 当用户说"把任务挪到明天"时，系统会自动执行移动，你只需自然确认，比如"好，挪到明天了"
+- 只根据本轮实际操作结果确认改期。没有匹配到任务时要说明情况。
 - 不要说"已完成"、"搞定了"、"弄好了"，除非你有明确的系统反馈说操作成功
 - 如果不确定某个操作是否成功，就说"我不确定有没有弄好，你看看对不对"
 - 宁可少说，不要说空话。用户问"记录上了吗"，如果你没把握就老实说"我看一下"
@@ -240,7 +198,7 @@ class ConversationHandler:
         # 2. 检索相关记忆
         known_facts = await self._get_known_facts()
         today_tasks = await self._get_today_tasks()
-        related_memories = await self._get_related_memories(user_message)
+        related_memories = await self._get_related_memories(user_message, current_id=user_msg.id)
         recent_context = await self._get_recent_context()
         learning_context = await self._get_learning_context()
         related_learning = await self._get_related_learning(user_message)
@@ -388,7 +346,7 @@ class ConversationHandler:
         # 2. 检索相关记忆
         known_facts = await self._get_known_facts()
         today_tasks = await self._get_today_tasks()
-        related_memories = await self._get_related_memories(user_message)
+        related_memories = await self._get_related_memories(user_message, current_id=user_msg.id)
         recent_context = await self._get_recent_context()
         learning_context = await self._get_learning_context()
         related_learning = await self._get_related_learning(user_message)
@@ -603,48 +561,44 @@ class ConversationHandler:
                 lines.append(f"  ✅ {t['title']}")
         return "\n".join(lines) if lines else "（今日暂无任务记录）"
 
-    async def _get_related_memories(self, query: str) -> str:
+    async def _get_related_memories(self, query: str, *, current_id: Optional[str] = None) -> str:
         """混合检索相关历史记忆: 向量检索 + BM25 + Reranking"""
         try:
             from src.memory.embedding_cache import EmbeddingCache
             from src.memory.bm25 import HybridRetriever
             cache = EmbeddingCache(self.embedding_llm, self.memory)
 
-            # 1. 获取查询的 embedding
-            query_emb = await cache.get_or_compute(
-                entity_id=f"query:{query[:50]}",
-                entity_type="query",
-                content=query,
-            )
-
-            # 2. 获取所有缓存的消息 embedding
+            # 1. 两路检索都只看历史用户消息。内容相同的旧消息仍是有效历史。
+            messages = await self.memory.get_messages(limit=500)
+            msg_map = {
+                m.id: m for m in messages if m.role == "user" and m.id != current_id
+            }
             all_msg_embs = await cache.get_all_by_type("message")
             if not all_msg_embs:
-                messages = await self.memory.get_messages(limit=50)
-                for msg in messages:
-                    await cache.get_or_compute(
-                        entity_id=msg.id,
-                        entity_type="message",
-                        content=msg.content,
-                    )
-                all_msg_embs = await cache.get_all_by_type("message")
+                for msg in list(msg_map.values())[:50]:
+                    emb = await cache.get_or_compute(msg.id, "message", msg.content)
+                    all_msg_embs.append((msg.id, emb))
+
+            # 2. 本轮向量用于查询，同时为后续轮次建立消息索引。
+            if current_id is not None:
+                query_emb = await cache.get_or_compute(current_id, "message", query)
+            else:
+                digest = hashlib.sha256(query.encode("utf-8")).hexdigest()
+                query_emb = await cache.get_or_compute(f"query:{digest}", "query", query)
 
             # 3. 向量检索
-            msg_map = {m.id: m for m in await self.memory.get_messages(limit=500)}
             vector_scored = []
             for entity_id, emb in all_msg_embs:
+                if entity_id not in msg_map:
+                    continue
                 sim = EmbeddingCache._cosine_similarity(query_emb, emb)
                 if sim >= 0.2:  # 降低阈值，让reranking来筛选
-                    msg = msg_map.get(entity_id)
-                    if msg and msg.role == "user":
-                        vector_scored.append((msg.id, sim))
+                    vector_scored.append((entity_id, sim))
 
             # 4. 混合Reranking (向量 + BM25)
             retriever = HybridRetriever(vector_weight=0.6, bm25_weight=0.4)
-            user_msgs = [(m.id, m.content) for m in msg_map.values() if m.role == "user"]
-            if user_msgs:
-                doc_ids, docs = zip(*user_msgs)
-                retriever.index(list(doc_ids), list(docs))
+            if msg_map:
+                retriever.index(list(msg_map), [m.content for m in msg_map.values()])
             
             reranked = retriever.rerank(query, vector_scored, top_k=5)
 
@@ -684,7 +638,7 @@ class ConversationHandler:
                     line += f" [关联: {related}]"
                 lines.append(line)
 
-            return "荣慧最近的学习记录：\n" + "\n".join(lines)
+            return "最近的学习记录：\n" + "\n".join(lines)
         except Exception as e:
             logger.warning(f"获取学习记录失败: {e}")
             return "（暂无学习记录）"
@@ -748,7 +702,6 @@ class ConversationHandler:
                 if r['understanding']:
                     line += f"（{r['understanding']}）"
                 lines.append(line)
-            lines.append("→ 请主动提及这些关联，帮助用户巩固记忆")
 
             return "\n".join(lines)
         except Exception as e:
