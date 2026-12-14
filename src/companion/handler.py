@@ -142,7 +142,7 @@ class ConversationHandler:
         logger.info(f"新会话开始: {self._current_session_id}")
         return self._current_session_id
 
-    async def handle_message(self, user_message: str) -> str:
+    async def handle_message(self, user_message: str, *, session_id: Optional[str] = None) -> str:
         """处理用户消息，返回回复
 
         完整流程：
@@ -153,12 +153,11 @@ class ConversationHandler:
         5. 保存助手回复
         6. 异步提取信息
         """
-        if not self._current_session_id:
-            self.start_session()
+        turn_session = session_id or self._current_session_id or self.start_session()
 
         # 1. 保存用户消息
         user_msg = ConversationMessage(
-            session_id=self._current_session_id,
+            session_id=turn_session,
             role="user",
             content=user_message,
             timestamp=datetime.now(),
@@ -181,7 +180,7 @@ class ConversationHandler:
                 if skill_result.success and skill_result.content:
                     # 保存Skill回复
                     assistant_msg = ConversationMessage(
-                        session_id=self._current_session_id,
+                        session_id=turn_session,
                         role="assistant",
                         content=skill_result.content,
                         timestamp=datetime.now(),
@@ -199,7 +198,7 @@ class ConversationHandler:
         known_facts = await self._get_known_facts()
         today_tasks = await self._get_today_tasks()
         related_memories = await self._get_related_memories(user_message, current_id=user_msg.id)
-        recent_context = await self._get_recent_context()
+        recent_context = await self._get_recent_context(session_id)
         learning_context = await self._get_learning_context()
         related_learning = await self._get_related_learning(user_message)
 
@@ -249,7 +248,7 @@ class ConversationHandler:
 
         # 6. 保存助手回复（清理后的）
         assistant_msg = ConversationMessage(
-            session_id=self._current_session_id,
+            session_id=turn_session,
             role="assistant",
             content=clean_response,
             timestamp=datetime.now(),
@@ -290,7 +289,7 @@ class ConversationHandler:
 
         return response.content
 
-    async def stream_handle_message(self, user_message: str):
+    async def stream_handle_message(self, user_message: str, *, session_id: Optional[str] = None):
         """流式处理用户消息，逐token返回
         
         完整流程：
@@ -301,12 +300,11 @@ class ConversationHandler:
         5. 逐token返回
         6. 最后保存完整回复并提取信息
         """
-        if not self._current_session_id:
-            self.start_session()
+        turn_session = session_id or self._current_session_id or self.start_session()
 
         # 1. 保存用户消息
         user_msg = ConversationMessage(
-            session_id=self._current_session_id,
+            session_id=turn_session,
             role="user",
             content=user_message,
             timestamp=datetime.now(),
@@ -329,7 +327,7 @@ class ConversationHandler:
                 if skill_result.success and skill_result.content:
                     # 保存Skill回复
                     assistant_msg = ConversationMessage(
-                        session_id=self._current_session_id,
+                        session_id=turn_session,
                         role="assistant",
                         content=skill_result.content,
                         timestamp=datetime.now(),
@@ -347,7 +345,7 @@ class ConversationHandler:
         known_facts = await self._get_known_facts()
         today_tasks = await self._get_today_tasks()
         related_memories = await self._get_related_memories(user_message, current_id=user_msg.id)
-        recent_context = await self._get_recent_context()
+        recent_context = await self._get_recent_context(session_id)
         learning_context = await self._get_learning_context()
         related_learning = await self._get_related_learning(user_message)
 
@@ -416,7 +414,7 @@ class ConversationHandler:
 
         # 7. 保存清理后的回复
         assistant_msg = ConversationMessage(
-            session_id=self._current_session_id,
+            session_id=turn_session,
             role="assistant",
             content=clean_response,
             timestamp=datetime.now(),
@@ -526,11 +524,10 @@ class ConversationHandler:
 
         return "\n".join(lines) if lines else "（暂无近期记录）"
 
-    async def _get_recent_context(self) -> str:
-        """获取最近的对话上下文（带时间戳，跨会话）"""
-        # 获取所有会话的最近消息，而不仅仅是当前会话
+    async def _get_recent_context(self, session_id: Optional[str] = None) -> str:
+        """Web 仅取当前会话的最近对话，其他单人入口保留原来的跨会话行为。"""
         messages = await self.memory.get_messages(
-            session_id=None,  # 不限会话，获取所有
+            session_id=session_id,
             limit=self.settings.memory.max_context_messages,
         )
 

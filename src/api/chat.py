@@ -128,6 +128,11 @@ body {
   box-shadow: 0 0 0 3px var(--primary-light);
 }
 .header-info h1 { font-size: 16px; font-weight: 600; }
+.session-select {
+  margin-left: auto; max-width: 42vw; padding: 8px 10px;
+  border-radius: 10px; border: 1px solid var(--border);
+  font: inherit; font-size: 14px; color: var(--text); background: var(--card);
+}
 .header-info p { font-size: 12px; color: var(--text-secondary); margin-top: 2px; }
 .header-status {
   margin-left: auto;
@@ -462,17 +467,16 @@ body {
     <h1>小柏</h1>
     <p>你的个人数字伙伴</p>
   </div>
-  <div class="header-status">
-    <div class="status-dot"></div>
-    <span>在线</span>
-  </div>
+  <select class="session-select" id="session-select" aria-label="切换或新建对话">
+    <option value="">＋ 新对话</option>
+  </select>
 </div>
 
 <div class="chat-area" id="chat-area">
   <div class="welcome" id="welcome">
     <div class="welcome-avatar">🌟</div>
     <h2>你好，我是小柏</h2>
-    <p>你的个人数字伙伴，帮你记住你、理解你。<br>和我聊聊吧，我会记住你说的每一件事。</p>
+    <p>从一段新对话开始吧。<br>各段对话共享你的长期记忆和待办。</p>
     <div class="quick-actions">
       <div class="quick-btn" onclick="sendQuick('今天心情不错')">😊 今天心情不错</div>
       <div class="quick-btn" onclick="sendQuick('帮我记录一件事')">📝 记录一件事</div>
@@ -498,8 +502,56 @@ const msgInput = document.getElementById('msg-input');
 const sendBtn = document.getElementById('send-btn');
 const toast = document.getElementById('toast');
 
-let sessionId = localStorage.getItem('xiaobo_session_id') || null;
+const picker = document.getElementById('session-select');
+const welcome = document.getElementById('welcome');
+const currentKey = 'xiaobo_session_id';
+const listKey = 'xiaobo_session_list';
+let sessionId = sessionStorage.getItem(currentKey) ?? localStorage.getItem(currentKey) ?? '';
 let isWaiting = false;
+
+// Keep only IDs in browser storage. A tab's active conversation stays independent.
+function refreshPicker() {
+  let ids = [];
+  try {
+    const saved = JSON.parse(localStorage.getItem(listKey));
+    if (Array.isArray(saved)) ids = saved.filter(id => typeof id === 'string' && id);
+  } catch (_) {}
+  const previous = localStorage.getItem(currentKey);
+  for (const id of [previous, sessionId]) {
+    if (id && !ids.includes(id)) ids.push(id);
+  }
+  localStorage.setItem(listKey, JSON.stringify(ids));
+  picker.options.length = 1;
+  ids.forEach((id, i) => picker.add(new Option('对话 ' + (i + 1), id)));
+  picker.value = sessionId;
+  sessionStorage.setItem(currentKey, sessionId);
+  if (sessionId) localStorage.setItem(currentKey, sessionId);
+}
+
+function busy(value) {
+  isWaiting = value;
+  picker.disabled = value;
+  sendBtn.disabled = value;
+}
+
+picker.addEventListener('change', () => {
+  if (isWaiting) return;
+  sessionId = picker.value;
+  refreshPicker();
+  chatArea.replaceChildren(welcome);
+  welcome.style.display = '';
+  loadHistory();
+});
+window.addEventListener('storage', event => {
+  if (event.key === listKey) {
+    // Read new options without changing another tab's active conversation.
+    const ids = JSON.parse(event.newValue || '[]');
+    if (!Array.isArray(ids)) return;
+    picker.options.length = 1;
+    ids.forEach((id, i) => picker.add(new Option('对话 ' + (i + 1), id)));
+    picker.value = sessionId;
+  }
+});
 
 // Auto-resize textarea
 function autoResize(el) {
@@ -583,8 +635,7 @@ async function sendMessage() {
   const text = msgInput.value.trim();
   if (!text || isWaiting) return;
   
-  isWaiting = true;
-  sendBtn.disabled = true;
+  busy(true);
   msgInput.value = '';
   autoResize(msgInput);
   
@@ -620,13 +671,13 @@ async function sendMessage() {
     
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();
+    let pending = '';
     
     while (true) {
       const { done, value } = await reader.read();
-      if (done) break;
-      
-      const chunk = decoder.decode(value);
-      const lines = chunk.split(/[\\n\\r]+/);
+      pending += decoder.decode(value, {stream: !done});
+      const lines = pending.split(/\\r?\\n/);
+      if (!done) pending = lines.pop();
       
       for (const line of lines) {
         if (line.startsWith('data: ')) {
@@ -635,7 +686,7 @@ async function sendMessage() {
             
             if (data.type === 'session') {
               sessionId = data.session_id;
-              localStorage.setItem('xiaobo_session_id', sessionId);
+              refreshPicker();
             } else if (data.type === 'chunk') {
               fullContent += data.content;
               streamingBubble.innerHTML = formatMessage(fullContent);
@@ -648,13 +699,14 @@ async function sendMessage() {
           }
         }
       }
+      if (done) break;
     }
   } catch (err) {
     streamingBubble.innerHTML = '<span style="color: #ef4444;">发送失败，请重试</span>';
     console.error(err);
   } finally {
-    isWaiting = false;
-    sendBtn.disabled = false;
+    streamingBubble.removeAttribute('id');
+    busy(false);
     msgInput.focus();
   }
 }
@@ -662,8 +714,11 @@ async function sendMessage() {
 // Load history on page load
 async function loadHistory() {
   try {
-    const resp = await fetch('/api/chat/history?limit=200');
-    if (!resp.ok) return;
+    if (!sessionId) return;
+    busy(true);
+    const params = new URLSearchParams({limit: '200', session_id: sessionId});
+    const resp = await fetch('/api/chat/history?' + params);
+    if (!resp.ok) throw new Error('history');
     const data = await resp.json();
     
     if (data.messages && data.messages.length > 0) {
@@ -674,7 +729,9 @@ async function loadHistory() {
       }
     }
   } catch (e) {
-    // ignore
+    showToast('对话记录加载失败');
+  } finally {
+    busy(false);
   }
 }
 
@@ -698,6 +755,7 @@ function showToast(msg) {
 }
 
 // Init
+refreshPicker();
 msgInput.focus();
 loadHistory();
 </script>
@@ -720,17 +778,14 @@ def create_chat_router() -> APIRouter:
         if not _handler:
             return {"error": "聊天模块未初始化"}, 500
 
-        # 使用传入的 session_id 或创建新的
-        if req.session_id:
-            _handler._current_session_id = req.session_id
-        else:
-            _handler.start_session()
+        # 整个请求持有自己的会话编号，避免其他请求在 await 期间覆盖它。
+        session_id = req.session_id or str(uuid.uuid4())
 
         # 先检测任务列表（在LLM回复前，确保任务状态已更新）
         if _detect_task_list:
             await _detect_task_list(req.message)
         
-        reply = await _handler.handle_message(req.message)
+        reply = await _handler.handle_message(req.message, session_id=session_id)
         
         # 检测任务完成
         import logging
@@ -739,7 +794,7 @@ def create_chat_router() -> APIRouter:
         
         return ChatResponse(
             reply=reply,
-            session_id=_handler._current_session_id,
+            session_id=session_id,
         )
 
     @router.post("/api/chat/stream")
@@ -750,13 +805,7 @@ def create_chat_router() -> APIRouter:
         if not _handler:
             return {"error": "聊天模块未初始化"}, 500
 
-        # 使用传入的 session_id 或创建新的
-        if req.session_id:
-            _handler._current_session_id = req.session_id
-        else:
-            _handler.start_session()
-
-        session_id = _handler._current_session_id
+        session_id = req.session_id or str(uuid.uuid4())
         
         # 先检测任务列表（在LLM回复前，确保任务状态已更新）
         if _detect_task_list:
@@ -769,7 +818,7 @@ def create_chat_router() -> APIRouter:
             yield f"data: {json.dumps({'type': 'session', 'session_id': session_id})}\n\n"
             
             # 流式生成回复
-            async for chunk in _handler.stream_handle_message(req.message):
+            async for chunk in _handler.stream_handle_message(req.message, session_id=session_id):
                 yield f"data: {json.dumps({'type': 'chunk', 'content': chunk})}\n\n"
             
             # 检测任务完成
@@ -791,12 +840,12 @@ def create_chat_router() -> APIRouter:
         )
 
     @router.get("/api/chat/history")
-    async def chat_history(limit: int = 30):
+    async def chat_history(limit: int = 30, session_id: Optional[str] = None):
         """获取对话历史"""
-        if not _memory:
+        if not _memory or not session_id:
             return {"messages": []}
 
-        messages = await _memory.get_messages(limit=limit)
+        messages = await _memory.get_messages(session_id=session_id, limit=max(1, min(limit, 200)))
         # get_messages 返回 DESC（最新在前），聊天界面需要 ASC（旧的在前）
         messages = list(reversed(messages))
         return {

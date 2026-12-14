@@ -517,7 +517,8 @@ fetch('/api/phone/summary').then(function(r){return r.json()}).then(function(d){
 }).catch(function(){});
 
 // Messages (sidebar preview)
-fetch('/api/chat/history?limit=20').then(function(r){return r.json()}).then(function(d){
+var activeChat = sessionStorage.getItem('xiaobo_session_id') ?? localStorage.getItem('xiaobo_session_id') ?? '';
+fetch('/api/chat/history?limit=20&session_id=' + encodeURIComponent(activeChat)).then(function(r){return r.json()}).then(function(d){
   var el = document.getElementById('messages');
   if(!d.messages || d.messages.length===0) { el.innerHTML = '<div class="empty">暂无对话记录</div>'; return; }
   var html = '';

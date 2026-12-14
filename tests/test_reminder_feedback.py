@@ -51,7 +51,8 @@ async def test_web_only_uses_user_text(monkeypatch, stream):
     handler._current_session_id = "test"
     handler.handle_message = AsyncMock(return_value="事情已经做完了")
 
-    async def chunks(text):
+    async def chunks(text, *, session_id):
+        assert session_id
         yield "事情已经做完了"
 
     handler.stream_handle_message = chunks
