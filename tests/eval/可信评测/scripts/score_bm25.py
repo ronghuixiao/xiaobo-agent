@@ -13,6 +13,8 @@ from src.memory.bm25 import BM25
 def main():
     snapshot = EVAL_DIR / "data" / "raw" / "raw_messages.json"
     labels = EVAL_DIR / "golden" / "golden_retrieval.json"
+    if not snapshot.is_file() or not labels.is_file():
+        raise SystemExit("BM25 评测需要本地授权的消息副本与标注，两者均不随仓库发布。")
     rows = json.loads(snapshot.read_text(encoding="utf-8"))
     queries = json.loads(labels.read_text(encoding="utf-8"))["queries"]
     ids = [row["mid"] for row in rows]

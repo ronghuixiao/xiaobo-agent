@@ -378,26 +378,34 @@ class ConversationHandler:
         temperature = self.get_temperature(user_message)
         full_response = []
         
-        # 6. 真正的流式输出 - 逐chunk yield给前端
+        # 先流式发送普通文字。从可能的 JSON 或代码围栏开始，暂存到解析完成。
+        buffered = False
+        sent = 0
         async for chunk in self.llm_resilient.stream_chat(messages, temperature=temperature):
             full_response.append(chunk)
-            yield chunk  # 实时yield每个chunk
+            if self.tool_executor and ("{" in chunk or "`" in chunk):
+                buffered = True
+            if not buffered:
+                sent += len(chunk)
+                yield chunk
         
         # 合并完整响应
         raw_response = "".join(full_response)
         
         # 4.5 工具调用处理（流式结束后检测）
-        if self.tool_executor and self.tool_executor.has_tool_calls(raw_response):
+        if buffered and self.tool_executor.parse_tool_calls(raw_response):
             has_calls, tool_results, natural_text = await self.tool_executor.process_with_tools(raw_response)
             if has_calls and tool_results:
                 tool_context = self.tool_executor.format_results_for_context(tool_results)
                 messages.append(ChatMessage(role="assistant", content=natural_text))
                 messages.append(ChatMessage(role="user", content=f"[系统] 工具调用结果已返回：\n{tool_context}\n\n请基于以上工具结果回复用户。"))
                 # 重新流式生成工具调用结果
-                raw_response = ""
+                raw_response = raw_response[:sent]
                 async for chunk in self.llm_resilient.stream_chat(messages, temperature=temperature):
                     raw_response += chunk
                     yield chunk  # 流式yield工具调用结果
+        elif buffered:
+            yield raw_response[sent:]
         
         # 5. 清理 LLM 回复中的任务标记
         import re

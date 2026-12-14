@@ -42,12 +42,8 @@ async def daemon_mode(settings):
         logger.warning(f"WAL 模式设置失败: {e}")
 
     # === 初始化工具系统 ===
-    from src.tools import ToolRegistry
-    tool_registry = ToolRegistry()
-    from src.tools.builtin import TimeTool, CalculatorTool, MemoryQueryTool
-    tool_registry.register(TimeTool())
-    tool_registry.register(CalculatorTool())
-    tool_registry.register(MemoryQueryTool(memory=memory))
+    from src.tools.builtin import build_registry
+    tool_registry = build_registry(memory)
     logger.info(f"🔧 已注册 {len(tool_registry.list_tools())} 个工具")
 
     # === 初始化 Skill 系统 ===

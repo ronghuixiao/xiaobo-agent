@@ -7,6 +7,7 @@ from src.companion.report_generator import ReportGenerator
 from src.companion.pattern_analyzer import PatternAnalyzer
 from src.llm.factory import create_llm_provider
 from src.memory.database import MemoryDatabase
+from src.tools.builtin import build_registry
 
 
 async def interactive_mode(settings):
@@ -15,7 +16,7 @@ async def interactive_mode(settings):
     memory = MemoryDatabase(settings.memory.db_path)
     await memory.initialize()
 
-    handler = ConversationHandler(settings, llm, memory)
+    handler = ConversationHandler(settings, llm, memory, tool_registry=build_registry(memory))
     session_id = handler.start_session()
 
     print(f"\n🌟 小柏已上线！你好 {settings.companion.user_name}！")

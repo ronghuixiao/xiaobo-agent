@@ -25,7 +25,7 @@ class ToolExecutor:
     # 匹配 ```json\n{"tool": "xxx", "args": {...}}\n``` 或裸JSON
     TOOL_CALL_PATTERN = re.compile(
         r'```json\s*\n(\{.*?\})\s*\n```|'
-        r'(\{"tool"\s*:\s*".*?"\s*,\s*"args"\s*:\s*\{.*?\}\})',
+        r'(\{\s*"tool"\s*:\s*".*?"\s*,\s*"args"\s*:\s*\{.*?\}\s*\})',
         re.DOTALL
     )
     

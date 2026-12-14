@@ -116,11 +116,11 @@ class ResponseCache:
     def _make_key(self, messages: List[ChatMessage], temperature: float) -> str:
         """生成缓存key"""
         content = json.dumps([
-            {"role": m.role, "content": m.content[:200]}  # 截取前200字符避免key过长
+            {"role": m.role, "content": m.content}  # 工具结果可能仅在末尾不同
             for m in messages
         ], ensure_ascii=False)
         raw = f"{content}|{temperature}"
-        return hashlib.md5(raw.encode()).hexdigest()
+        return hashlib.sha256(raw.encode()).hexdigest()
     
     def get(self, messages: List[ChatMessage], temperature: float) -> Optional[str]:
         """获取缓存"""
