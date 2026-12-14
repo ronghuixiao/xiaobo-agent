@@ -8,7 +8,6 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from config.settings import Settings
 from src.api.chat import create_chat_router, init_chat
 from src.companion.handler import ConversationHandler
-from src.companion.task_manager import TaskManager
 from src.llm.factory import create_llm_provider
 from src.memory.database import MemoryDatabase
 from src.tools.builtin import build_registry
@@ -42,7 +41,7 @@ async def lifespan(app):
     try:
         await memory.initialize()
         handler = ConversationHandler(settings, llm, memory, build_registry(memory), lite=True)
-        init_chat(handler, memory, TaskManager(memory).detect_task_list)
+        init_chat(handler, memory)
         yield
     finally:
         init_chat(None, None)

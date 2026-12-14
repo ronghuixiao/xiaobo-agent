@@ -124,6 +124,9 @@ class ConversationHandler:
     ):
         self.settings = settings
         self.lite = lite
+        if lite:
+            import asyncio
+            self._task_lock = asyncio.Lock()
         self.llm = llm
         self.embedding_llm = embedding_llm or llm
         # LLM 容错层：兜底 + 熔断 + 缓存
@@ -134,6 +137,56 @@ class ConversationHandler:
         self.tool_registry = tool_registry
         self.skill_registry = skill_registry
         self._current_session_id: Optional[str] = None
+
+    async def _daily_tasks(self, message, session):
+        """Confirm only persisted tasks. Both chat endpoints share this path."""
+        import re
+        import uuid
+
+        text = message.strip().strip("*").strip()
+        match = re.fullmatch(r"(?:今日任务|今日待办|今天的任务|今天要做|任务清单)\s*[：:]\s*(.*)", text, re.S)
+        if not match and text.rstrip("？?。") not in {
+            "今日任务", "今日待办", "任务清单", "查看今日任务", "查看今日待办",
+            "今天的任务", "今天有什么任务", "今天有哪些任务", "今天还有哪些任务",
+            "今天要做什么", "今天还有什么任务", "今天的待办", "今天还有什么要做的",
+        }:
+            return None
+        titles = []
+        if match:
+            for item in re.split(r"[；;、，,\n]", match[1]):
+                title = re.sub(r"^(?:[-*] |\d+[.)]\s+)", "", item.strip()).strip()
+                if title and title not in titles:
+                    titles.append(title)
+        today = datetime.now().date().isoformat()
+        async with self._task_lock:
+            rows = await self.memory.get_tasks_for_date(today, task_type="user")
+            existing = {r["title"] for r in rows}
+            added = [t for t in titles if t not in existing]
+            for title in added:
+                await self.memory.save_task(title=title, date_str=today, task_type="user",
+                                            task_id=f"user-{uuid.uuid4()}")
+            if added:
+                rows = await self.memory.get_tasks_for_date(today, task_type="user")
+        states = {r["title"]: r["status"] for r in rows}
+        if not titles:
+            titles = [t for t, status in states.items() if status == "pending"]
+            header = f"你今天还有 {len(titles)} 项待办：" if titles else "今天暂时没有未完成的待办。"
+        elif not all(t in states for t in titles):
+            header = "没能确认全部写入，请发送「今日待办」核对。"
+            titles = []
+        elif added:
+            header = f"帮你记下了，今天新增 {len(added)} 项待办。"
+            if len(titles) > len(added):
+                header += "其余的已经记过了。"
+        else:
+            header = "今天已经记过啦，没有重复添加。"
+        reply = "\n".join([header] + [
+            f"{i}. {t}" + ("（已完成）" if states[t] == "done" else "")
+            for i, t in enumerate(titles, 1)
+        ])
+        await self.memory.save_message(ConversationMessage(
+            session_id=session, role="assistant", content=reply, timestamp=datetime.now()))
+        return reply
 
     def start_session(self) -> str:
         """开始新的对话会话"""
@@ -166,6 +219,10 @@ class ConversationHandler:
             timestamp=datetime.now(),
         )
         await self.memory.save_message(user_msg)
+        if self.lite:
+            receipt = await self._daily_tasks(user_message, turn_session)
+            if receipt:
+                return receipt
 
         # 1.5 Skill匹配（如果消息触发了某个Skill，优先执行）
         if self.skill_registry:
@@ -315,6 +372,11 @@ class ConversationHandler:
             timestamp=datetime.now(),
         )
         await self.memory.save_message(user_msg)
+        if self.lite:
+            receipt = await self._daily_tasks(user_message, turn_session)
+            if receipt:
+                yield receipt
+                return
 
         # 1.5 Skill匹配（如果消息触发了某个Skill，优先执行）
         if self.skill_registry:
