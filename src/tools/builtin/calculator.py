@@ -39,11 +39,19 @@ def safe_eval(node):
     if isinstance(node, ast.Expression):
         return safe_eval(node.body)
     elif isinstance(node, ast.Constant):
+        if type(node.value) not in (float, int):
+            raise ValueError("只支持数字")
         return node.value
     elif isinstance(node, ast.BinOp):
         op = SAFE_OPERATORS.get(type(node.op))
         if op:
-            return op(safe_eval(node.left), safe_eval(node.right))
+            a, b = safe_eval(node.left), safe_eval(node.right)
+            if isinstance(node.op, ast.Pow) and abs(b) > 128:
+                raise ValueError("指数过大")
+            value = op(a, b)
+            if isinstance(value, int) and value.bit_length() > 4096:
+                raise ValueError("结果过大")
+            return value
     elif isinstance(node, ast.UnaryOp):
         op = SAFE_OPERATORS.get(type(node.op))
         if op:
@@ -80,6 +88,8 @@ class CalculatorTool(BaseTool):
     
     async def execute(self, expression: str, **kwargs) -> ToolResult:
         try:
+            if len(expression) > 256:
+                raise ValueError("表达式过长")
             tree = ast.parse(expression, mode='eval')
             result = safe_eval(tree)
             return ToolResult(

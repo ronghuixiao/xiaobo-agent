@@ -116,6 +116,15 @@ CREATE TABLE IF NOT EXISTS learning_log (
 );
 CREATE INDEX IF NOT EXISTS idx_learning_topic ON learning_log(topic);
 CREATE INDEX IF NOT EXISTS idx_learning_created ON learning_log(created_at);
+
+CREATE TABLE IF NOT EXISTS policy_feedback (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    reply_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    UNIQUE(session_id, reply_id, kind)
+);
+CREATE INDEX IF NOT EXISTS idx_feedback_session ON policy_feedback(session_id, seq);
 """
 
 
@@ -141,6 +150,32 @@ class MemoryDatabase:
             await self._db.close()
 
     # ---- Layer 0: 对话存档 ----
+
+    async def feedback_counts(self, session_id):
+        cur = await self._db.execute(
+            "SELECT kind, COUNT(*) AS n FROM policy_feedback WHERE session_id=? GROUP BY kind",
+            (session_id,),
+        )
+        return {r["kind"]: r["n"] for r in await cur.fetchall()}
+
+    async def add_feedback(self, session_id, reply_id, kind):
+        cur = await self._db.execute(
+            """INSERT OR IGNORE INTO policy_feedback(session_id, reply_id, kind)
+               SELECT session_id, id, ? FROM conversations
+               WHERE session_id=? AND id=? AND role='assistant'""",
+            (kind, session_id, reply_id),
+        )
+        await self._db.commit()
+        return cur.rowcount == 1
+
+    async def undo_feedback(self, session_id):
+        cur = await self._db.execute(
+            """DELETE FROM policy_feedback WHERE seq=(
+                SELECT MAX(seq) FROM policy_feedback WHERE session_id=?
+            )""", (session_id,),
+        )
+        await self._db.commit()
+        return cur.rowcount == 1
 
     async def save_message(self, msg: ConversationMessage) -> str:
         """保存一条对话消息"""

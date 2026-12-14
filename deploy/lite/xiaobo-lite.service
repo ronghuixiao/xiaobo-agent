@@ -1,0 +1,23 @@
+[Unit]
+Description=Xiaobo personal chat (local only)
+After=network-online.target
+
+[Service]
+DynamicUser=yes
+StateDirectory=xiaobo-lite
+StateDirectoryMode=0700
+WorkingDirectory=/opt/xiaobo-lite
+EnvironmentFile=/etc/xiaobo-lite.env
+Environment=XIAOBO_DB=/var/lib/xiaobo-lite/memory.db
+Environment=TZ=Asia/Shanghai
+ExecStart=/opt/xiaobo-lite/.venv/bin/python -B -m uvicorn src.lite:app --host 127.0.0.1 --port 8088 --workers 1 --no-access-log --no-proxy-headers
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

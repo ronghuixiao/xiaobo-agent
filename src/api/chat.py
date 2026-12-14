@@ -14,6 +14,7 @@ from typing import Optional
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
+from src.companion.evolution import is_control
 
 logger = logging.getLogger(__name__)
 
@@ -470,6 +471,15 @@ body {
   <select class="session-select" id="session-select" aria-label="切换或新建对话">
     <option value="">＋ 新对话</option>
   </select>
+  <select class="session-select" id="feedback" aria-label="反馈与工具记录">
+    <option value="">反馈</option>
+    <option value="/反馈 太长">回复太长</option>
+    <option value="/反馈 少翻旧账">少翻旧账</option>
+    <option value="/反馈 少追问">少追问</option>
+    <option value="/进化">查看偏好</option>
+    <option value="/撤回反馈">撤回反馈</option>
+    <option value="/轨迹">工具记录</option>
+  </select>
 </div>
 
 <div class="chat-area" id="chat-area">
@@ -503,6 +513,17 @@ const sendBtn = document.getElementById('send-btn');
 const toast = document.getElementById('toast');
 
 const picker = document.getElementById('session-select');
+const feedback = document.getElementById('feedback');
+feedback.addEventListener('change', async () => {
+  const command = feedback.value;
+  feedback.value = '';
+  if (!command || isWaiting) return;
+  const draft = msgInput.value;
+  msgInput.value = command;
+  msgInput.readOnly = true;
+  try { await sendMessage(); }
+  finally { msgInput.value = draft; msgInput.readOnly = false; autoResize(msgInput); }
+});
 const welcome = document.getElementById('welcome');
 const currentKey = 'xiaobo_session_id';
 const listKey = 'xiaobo_session_list';
@@ -531,6 +552,7 @@ function refreshPicker() {
 function busy(value) {
   isWaiting = value;
   picker.disabled = value;
+  feedback.disabled = value;
   sendBtn.disabled = value;
 }
 
@@ -763,7 +785,7 @@ loadHistory();
 </html>"""
 
 
-def create_chat_router() -> APIRouter:
+def create_chat_router(*, auto_complete=True) -> APIRouter:
     """创建聊天 API 路由"""
     router = APIRouter(tags=["chat"])
 
@@ -782,15 +804,16 @@ def create_chat_router() -> APIRouter:
         session_id = req.session_id or str(uuid.uuid4())
 
         # 先检测任务列表（在LLM回复前，确保任务状态已更新）
-        if _detect_task_list:
+        if _detect_task_list and not is_control(req.message):
             await _detect_task_list(req.message)
         
         reply = await _handler.handle_message(req.message, session_id=session_id)
         
         # 检测任务完成
         import logging
-        from src.utils.task_detector import detect_task_completion_sync
-        detect_task_completion_sync(req.message, _handler.llm, logging.getLogger(__name__))
+        if auto_complete and not is_control(req.message):
+            from src.utils.task_detector import detect_task_completion_sync
+            detect_task_completion_sync(req.message, _handler.llm, logging.getLogger(__name__))
         
         return ChatResponse(
             reply=reply,
@@ -808,7 +831,7 @@ def create_chat_router() -> APIRouter:
         session_id = req.session_id or str(uuid.uuid4())
         
         # 先检测任务列表（在LLM回复前，确保任务状态已更新）
-        if _detect_task_list:
+        if _detect_task_list and not is_control(req.message):
             await _detect_task_list(req.message)
         
         async def event_generator():
@@ -822,9 +845,9 @@ def create_chat_router() -> APIRouter:
                 yield f"data: {json.dumps({'type': 'chunk', 'content': chunk})}\n\n"
             
             # 检测任务完成
-            from src.utils.task_detector import detect_task_completion_sync
-            import logging
-            detect_task_completion_sync(req.message, _handler.llm, logging.getLogger(__name__))
+            if auto_complete and not is_control(req.message):
+                from src.utils.task_detector import detect_task_completion_sync
+                detect_task_completion_sync(req.message, _handler.llm, logging.getLogger(__name__))
             
             # 发送完成信号
             yield f"data: {json.dumps({'type': 'done'})}\n\n"

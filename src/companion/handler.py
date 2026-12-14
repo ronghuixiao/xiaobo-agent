@@ -21,6 +21,8 @@ from src.memory.base import ConversationMessage
 from src.memory.database import MemoryDatabase
 
 from .extractor import MessageExtractor
+from .evolution import control, is_control, policy_for
+from .harness import AgentHarness
 
 logger = logging.getLogger(__name__)
 
@@ -118,8 +120,10 @@ class ConversationHandler:
         tool_registry=None,
         skill_registry=None,
         embedding_llm=None,
+        lite=False,
     ):
         self.settings = settings
+        self.lite = lite
         self.llm = llm
         self.embedding_llm = embedding_llm or llm
         # LLM 容错层：兜底 + 熔断 + 缓存
@@ -128,11 +132,6 @@ class ConversationHandler:
         self.memory = memory
         self.extractor = MessageExtractor(self.llm_resilient)
         self.tool_registry = tool_registry
-        if tool_registry:
-            from src.tools.executor import ToolExecutor
-            self.tool_executor = ToolExecutor(tool_registry)
-        else:
-            self.tool_executor = None
         self.skill_registry = skill_registry
         self._current_session_id: Optional[str] = None
 
@@ -154,6 +153,10 @@ class ConversationHandler:
         6. 异步提取信息
         """
         turn_session = session_id or self._current_session_id or self.start_session()
+        if is_control(user_message):
+            reply = await control(self.memory, turn_session, user_message)
+            return reply
+        policy = await policy_for(self.memory, turn_session)
 
         # 1. 保存用户消息
         user_msg = ConversationMessage(
@@ -197,7 +200,9 @@ class ConversationHandler:
         # 2. 检索相关记忆
         known_facts = await self._get_known_facts()
         today_tasks = await self._get_today_tasks()
-        related_memories = await self._get_related_memories(user_message, current_id=user_msg.id)
+        recall = policy.recall(user_message)
+        related_memories = (await self._get_related_memories(user_message, current_id=user_msg.id)
+                            if recall else "（已按偏好省略历史检索）")
         recent_context = await self._get_recent_context(session_id)
         learning_context = await self._get_learning_context()
         related_learning = await self._get_related_learning(user_message)
@@ -219,6 +224,8 @@ class ConversationHandler:
             tool_section=self.tool_registry.to_prompt_section() if self.tool_registry else "",
         )
 
+        system_prompt += policy.prompt + self._mode_prompt()
+
         # 4. 调用 LLM
         messages = [
             ChatMessage(role="system", content=system_prompt),
@@ -226,24 +233,15 @@ class ConversationHandler:
         ]
 
         # 根据内容动态调整 temperature
-        temperature = self.get_temperature(user_message)
-        response = await self.llm_resilient.chat(messages, temperature=temperature)
-
-        # 4.5 工具调用处理
-        if self.tool_executor and self.tool_executor.has_tool_calls(response.content):
-            has_calls, tool_results, natural_text = await self.tool_executor.process_with_tools(response.content)
-            if has_calls and tool_results:
-                # 注入工具结果，再次调用LLM获取最终回复
-                tool_context = self.tool_executor.format_results_for_context(tool_results)
-                messages.append(ChatMessage(role="assistant", content=natural_text))
-                messages.append(ChatMessage(role="user", content=f"[系统] 工具调用结果已返回：\n{tool_context}\n\n请基于以上工具结果回复用户。"))
-                response = await self.llm_resilient.chat(messages, temperature=temperature)
+        temperature = 0.2 if policy.repair else self.get_temperature(user_message)
+        harness = AgentHarness(self.llm_resilient, self.tool_registry)
+        raw_response = "".join([chunk async for chunk in harness.run(messages, temperature)])
 
         # 5. 清理 LLM 回复中的任务标记（如果有的话）
         import re
         clean_response = re.sub(
             r'\[TASKS_DETECTED\]\s*\n.*?\[/TASKS_DETECTED\]',
-            '', response.content, flags=re.DOTALL
+            '', raw_response, flags=re.DOTALL
         ).strip()
 
         # 6. 保存助手回复（清理后的）
@@ -251,6 +249,8 @@ class ConversationHandler:
             session_id=turn_session,
             role="assistant",
             content=clean_response,
+            metadata={"harness": harness.trace, "policy": list(policy.active), "recall": recall,
+                      "repair": policy.repair},
             timestamp=datetime.now(),
         )
         await self.memory.save_message(assistant_msg)
@@ -287,7 +287,7 @@ class ConversationHandler:
         except Exception as e:
             logger.warning(f"信息提取失败（不影响回复）: {e}")
 
-        return response.content
+        return clean_response
 
     async def stream_handle_message(self, user_message: str, *, session_id: Optional[str] = None):
         """流式处理用户消息，逐token返回
@@ -301,6 +301,11 @@ class ConversationHandler:
         6. 最后保存完整回复并提取信息
         """
         turn_session = session_id or self._current_session_id or self.start_session()
+        if is_control(user_message):
+            reply = await control(self.memory, turn_session, user_message)
+            yield reply
+            return
+        policy = await policy_for(self.memory, turn_session)
 
         # 1. 保存用户消息
         user_msg = ConversationMessage(
@@ -334,6 +339,7 @@ class ConversationHandler:
                     )
                     await self.memory.save_message(assistant_msg)
                     yield skill_result.content
+                    return
 
         # 1.5 检测任务移动指令
         move_result = await self._detect_task_move(user_message, user_msg.timestamp)
@@ -344,7 +350,9 @@ class ConversationHandler:
         # 2. 检索相关记忆
         known_facts = await self._get_known_facts()
         today_tasks = await self._get_today_tasks()
-        related_memories = await self._get_related_memories(user_message, current_id=user_msg.id)
+        recall = policy.recall(user_message)
+        related_memories = (await self._get_related_memories(user_message, current_id=user_msg.id)
+                            if recall else "（已按偏好省略历史检索）")
         recent_context = await self._get_recent_context(session_id)
         learning_context = await self._get_learning_context()
         related_learning = await self._get_related_learning(user_message)
@@ -366,6 +374,8 @@ class ConversationHandler:
             tool_section=self.tool_registry.to_prompt_section() if self.tool_registry else "",
         )
 
+        system_prompt += policy.prompt + self._mode_prompt()
+
         # 4. 调用 LLM 流式接口
         messages = [
             ChatMessage(role="system", content=system_prompt),
@@ -373,38 +383,14 @@ class ConversationHandler:
         ]
 
         # 根据内容动态调整 temperature
-        temperature = self.get_temperature(user_message)
-        full_response = []
-        
-        # 先流式发送普通文字。从可能的 JSON 或代码围栏开始，暂存到解析完成。
-        buffered = False
-        sent = 0
-        async for chunk in self.llm_resilient.stream_chat(messages, temperature=temperature):
-            full_response.append(chunk)
-            if self.tool_executor and ("{" in chunk or "`" in chunk):
-                buffered = True
-            if not buffered:
-                sent += len(chunk)
-                yield chunk
-        
-        # 合并完整响应
-        raw_response = "".join(full_response)
-        
-        # 4.5 工具调用处理（流式结束后检测）
-        if buffered and self.tool_executor.parse_tool_calls(raw_response):
-            has_calls, tool_results, natural_text = await self.tool_executor.process_with_tools(raw_response)
-            if has_calls and tool_results:
-                tool_context = self.tool_executor.format_results_for_context(tool_results)
-                messages.append(ChatMessage(role="assistant", content=natural_text))
-                messages.append(ChatMessage(role="user", content=f"[系统] 工具调用结果已返回：\n{tool_context}\n\n请基于以上工具结果回复用户。"))
-                # 重新流式生成工具调用结果
-                raw_response = raw_response[:sent]
-                async for chunk in self.llm_resilient.stream_chat(messages, temperature=temperature):
-                    raw_response += chunk
-                    yield chunk  # 流式yield工具调用结果
-        elif buffered:
-            yield raw_response[sent:]
-        
+        temperature = 0.2 if policy.repair else self.get_temperature(user_message)
+        harness = AgentHarness(self.llm_resilient, self.tool_registry)
+        chunks = []
+        async for chunk in harness.run(messages, temperature, stream=True):
+            chunks.append(chunk)
+            yield chunk
+        raw_response = "".join(chunks)
+
         # 5. 清理 LLM 回复中的任务标记
         import re
         clean_response = re.sub(
@@ -417,6 +403,8 @@ class ConversationHandler:
             session_id=turn_session,
             role="assistant",
             content=clean_response,
+            metadata={"harness": harness.trace, "policy": list(policy.active), "recall": recall,
+                      "repair": policy.repair},
             timestamp=datetime.now(),
         )
         await self.memory.save_message(assistant_msg)
@@ -454,6 +442,8 @@ class ConversationHandler:
 
     async def _detect_task_move(self, user_message: str, msg_time: datetime) -> str:
         """检测用户是否要求移动任务到另一个日期，自动执行"""
+        if self.lite:
+            return ""
         import re
         from datetime import timedelta
 
@@ -470,6 +460,11 @@ class ConversationHandler:
             count = await self.memory.move_pending_tasks(today, day_after)
             return f"已将 {count} 个今日未完成任务移动到后天"
 
+        return ""
+
+    def _mode_prompt(self):
+        if self.lite:
+            return "\n精简部署仅支持明确列出的今日任务与只读工具，未启用主动推送、任务自动完成或改期。"
         return ""
 
     async def _get_known_facts(self) -> str:
@@ -578,6 +573,14 @@ class ConversationHandler:
             msg_map = {
                 m.id: m for m in messages if m.role == "user" and m.id != current_id
             }
+            if self.lite:
+                from src.memory.bm25 import BM25
+                if not msg_map:
+                    return "（暂无相关记忆）"
+                ranker = BM25()
+                ranker.index(list(msg_map), [m.content for m in msg_map.values()])
+                hits = ranker.search(query, top_k=5)
+                return "\n".join(msg_map[key].content[:100] for key, _ in hits) or "（暂无相关记忆）"
             all_msg_embs = await cache.get_all_by_type("message")
             if not all_msg_embs:
                 for msg in list(msg_map.values())[:50]:

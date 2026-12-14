@@ -6,6 +6,7 @@
 
 import logging
 from typing import Any, Callable, Dict, Optional, Tuple
+from .evolution import is_control
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +52,8 @@ class CommandDispatcher:
         未知消息走对话流程（含任务检测）。
         """
         content = message.strip()
+        if is_control(content):
+            return await self.handler.handle_message(content)
 
         # === 已知命令 ===
         if content == "日报":
