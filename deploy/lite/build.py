@@ -10,7 +10,7 @@ MODULES = {
     "config": "__init__ settings",
     "src": "__init__ lite",
     "src/api": "__init__ chat",
-    "src/companion": "__init__ handler harness evolution extractor task_manager daily_report emotion_tracker scheduler",
+    "src/companion": "__init__ handler growth harness evolution extractor task_manager daily_report emotion_tracker scheduler",
     "src/llm": "__init__ base factory ollama openai_provider resilience retry",
     "src/memory": "__init__ base database bm25 embedding_cache dense managed",
     "src/tools": "__init__ base executor registry",

@@ -473,6 +473,9 @@ body {
   </select>
   <select class="session-select" id="feedback" aria-label="反馈与工具记录">
     <option value="">反馈</option>
+    <option value="/学习">学习助手</option>
+    <option value="/复习计划">复习计划</option>
+    <option value="/学习进度">学习进度</option>
     <option value="/反馈 太长">回复太长</option>
     <option value="/反馈 少翻旧账">少翻旧账</option>
     <option value="/反馈 少追问">少追问</option>

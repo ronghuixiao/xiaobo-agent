@@ -23,7 +23,8 @@ class ManagedMemory:
         self.lock = asyncio.Lock()
 
     async def start(self):
-        await self.db._db.executescript(SCHEMA)
+        from src.companion.growth import SCHEMA as STUDY
+        await self.db._db.executescript(SCHEMA + STUDY)
         await self.db._db.commit()
 
     async def notes(self):
@@ -127,7 +128,7 @@ class ManagedMemory:
                 scores.append((mid,score))
         if updates:
             await db.executemany("INSERT OR REPLACE INTO xb_vectors VALUES(?,?,?)", updates)
-        stale = set(cache)-set(docs)
+        stale = set(cache)-set(docs) if len(cache)>2000 else set()
         if stale:
             await db.executemany("DELETE FROM xb_vectors WHERE mid=?", [(k,) for k in stale])
         if updates or stale:

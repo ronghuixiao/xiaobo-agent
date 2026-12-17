@@ -138,6 +138,34 @@ class ConversationHandler:
         self.skill_registry = skill_registry
         self._current_session_id: Optional[str] = None
 
+    async def _study(self, message, session):
+        import asyncio
+        from time import monotonic
+        from src.companion import growth
+        call = growth.trigger(message)
+        if not call:
+            return await self.memory.managed.command(message)
+        start = monotonic()
+        status = "ok"
+        try:
+            async with asyncio.timeout(7):
+                if call[0] == "加入计划":
+                    async with self._task_lock:
+                        reply = await growth.run(self.memory.managed, *call)
+                else:
+                    reply = await growth.run(self.memory.managed, *call)
+            if reply.startswith("用法"):
+                status = "invalid"
+        except TimeoutError:
+            status, reply = "timeout", "学习操作超时，请先核对学习进度或笔记。"
+        trace = dict(model_rounds=0, stop="answer", steps=[dict(
+            tool=call[0]+"."+growth.SKILLS[call[0]][1], status=status,
+            ms=round((monotonic()-start)*1000))])
+        await self.memory.save_message(ConversationMessage(
+            session_id=session, role="assistant", content=reply, timestamp=datetime.now(),
+            metadata={"harness":trace}))
+        return reply
+
     async def _quick_reply(self, message, session):
         from time import monotonic
         start = monotonic()
@@ -174,6 +202,7 @@ class ConversationHandler:
                     "今日待办 / 明日待办　查看未完成清单\n"
                     "完成：散步　或　恢复待办：散步（使用今天的完整标题）\n"
                     "计算 28×13　或　现在几点了\n"
+                    "/学习 查看错题、笔记和复习策略。\n"
                     "/轨迹 查看最近一条回复的工具记录，/进化 查看偏好与反馈用法。\n"
                     "/记住 饮品=红茶　或　/记住 7天 目标=复习\n"
                     "/记忆 查看手动记忆，/忘记 饮品 停用该主题。/回忆 关键词 查原话。\n"
@@ -244,7 +273,7 @@ class ConversationHandler:
         """
         turn_session = session_id or self._current_session_id or self.start_session()
         if self.lite and hasattr(self.memory, "managed"):
-            answer = await self.memory.managed.command(user_message)
+            answer = await self._study(user_message, turn_session)
             if answer is not None:
                 return answer
         if is_control(user_message):
@@ -400,7 +429,7 @@ class ConversationHandler:
         """
         turn_session = session_id or self._current_session_id or self.start_session()
         if self.lite and hasattr(self.memory, "managed"):
-            answer = await self.memory.managed.command(user_message)
+            answer = await self._study(user_message, turn_session)
             if answer is not None:
                 yield answer
                 return
@@ -687,8 +716,11 @@ class ConversationHandler:
             }
             if self.lite:
                 if hasattr(self.memory, "managed"):
-                    hits, _ = await self.memory.managed.rank(query, {k:m.content for k,m in msg_map.items()})
-                    return "\n".join(msg_map[k].content[:100] for k in hits) or "（暂无相关记忆）"
+                    from src.companion.growth import documents
+                    docs = await documents(self.memory._db)
+                    docs.update({k:m.content for k,m in msg_map.items()})
+                    hits, _ = await self.memory.managed.rank(query, docs)
+                    return "\n".join(docs[k][:180] for k in hits) or "（暂无相关记忆）"
                 from src.memory.bm25 import BM25
                 if not msg_map:
                     return "（暂无相关记忆）"
