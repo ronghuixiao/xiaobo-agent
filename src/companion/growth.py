@@ -1,16 +1,22 @@
 """Study journal. One effective assessment per topic per local day."""
 
 import re
+from . import study_plus
 from datetime import date, datetime, timedelta, timezone
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS xb_study(
  id INTEGER PRIMARY KEY, day TEXT, kind TEXT, topic TEXT, value TEXT,
  UNIQUE(day, kind, topic));"""
+SCHEMA += study_plus.SCHEMA
 # daily budget, independent multiplier, hint gap
 POLICY = {"v1": (3, 2, 2), "v2": (5, 3, 3)}
 RESULTS = ("独立", "提示", "遗忘", "没时间")
 # example input, dependency, output
 SKILLS = {
+    "学习效果": ("", "results", "查看跨日独立复测"),
+    "资料": ("", "library", "已导入文档"),
+    "删资料": ("笔记.md", "remove", "删除文档及向量"),
+    "查资料": ("快排", "rank", "原文及出处"),
     "学习": ("", "registry", "操作说明"),
     "错题": ("接雨水=不会移动指针", "journal", "错因与下次练习"),
     "面试复盘": ("快排=遗忘；Redis=提示；网络", "journal", "分题记录"),
@@ -35,6 +41,7 @@ def trigger(text):
         and (m[1] or m[2] in ("错题", "面试复盘", "复习计划", "学习进度"))
     ):
         return m[2], (m[3] or "").strip()
+    return study_plus.route(text)
 
 
 def replay(days, version, today):
@@ -76,7 +83,7 @@ async def rows(db):
 
 
 async def documents(db):
-    docs = {}
+    docs = await study_plus.chunks(db)
     for day, k, t, v in reversed(await rows(db)):
         if k == "note":
             for i in range(0, len(v), 120):
@@ -87,7 +94,7 @@ async def documents(db):
 
 
 async def run(mem, name, arg):
-    if name == "查笔记":
+    if name in ("查笔记", "查资料"):
         return await execute(mem, name, arg, date.today())
     async with mem.lock:
         return await execute(
@@ -106,8 +113,29 @@ async def execute(mem, name, arg, today):
             "\n".join(f"/{k} {a} · {b}" for k, (a, _, b) in SKILLS.items())
             + "\n作答可选 独立、提示、遗忘、没时间。同日同题以最后一次为准。"
         )
+    if tool == "results":
+        return await study_plus.outcomes(db)
+    if tool == "library":
+        names = await (
+            await db.execute("SELECT name FROM xb_documents ORDER BY name")
+        ).fetchall()
+        return (
+            "\n".join(r[0] for r in names)
+            or "暂无资料，请点击导入上传 PDF 或 Markdown。"
+        )
+    if tool == "remove":
+        result = await db.execute("DELETE FROM xb_documents WHERE name=?", (arg,))
+        await db.execute(
+            "DELETE FROM xb_vectors WHERE instr(mid,?)=1", ("doc:" + arg + ":",)
+        )
+        await db.commit()
+        return "已删除资料 " + arg if result.rowcount else "未找到同名资料"
     if tool == "rank":
-        docs = {k: v for k, v in (await documents(db)).items() if k.startswith("n:")}
+        docs = {
+            k: v
+            for k, v in (await documents(db)).items()
+            if k.startswith(("n:", "doc:"))
+        }
         ids, mode = await mem.rank(arg, docs)
         return "\n".join([mode] + [docs[k] for k in ids]) if ids else "暂无匹配笔记"
     if tool == "notes":

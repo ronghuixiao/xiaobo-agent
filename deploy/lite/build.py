@@ -10,13 +10,13 @@ MODULES = {
     "config": "__init__ settings",
     "src": "__init__ lite",
     "src/api": "__init__ chat",
-    "src/companion": "__init__ handler growth harness evolution extractor task_manager daily_report emotion_tracker scheduler",
+    "src/companion": "__init__ handler study_plus growth harness evolution extractor task_manager daily_report emotion_tracker scheduler",
     "src/llm": "__init__ base factory ollama openai_provider resilience retry",
     "src/memory": "__init__ base database bm25 embedding_cache dense managed",
     "src/tools": "__init__ base executor registry",
     "src/tools/builtin": "__init__ time_tool memory_tool calculator task_query",
 }
-ASSETS = ["metrics-v3.json", "baselines.py", "round2.py", "train_router.py", "router_data.py", "bench.py", "evaluate.py", "api.env.example", "ollama.env.example", "requirements.txt", "xiaobo-lite.service", "README.md"]
+ASSETS = ["prepare_five.py","compare_prompts.py","live_five.py", "score_five.py", "STUDY.md", "metrics-v3.json", "baselines.py", "round2.py", "train_router.py", "router_data.py", "bench.py", "evaluate.py", "api.env.example", "ollama.env.example", "requirements.txt", "xiaobo-lite.service", "README.md"]
 
 
 def build(output):

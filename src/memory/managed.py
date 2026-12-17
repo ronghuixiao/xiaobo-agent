@@ -95,7 +95,7 @@ class ManagedMemory:
         try:
             async with asyncio.timeout(4):
                 async with self.lock:
-                    dense = await self.vector_hits(query, docs)
+                    dense = await self.vector_hits(query, {**{k: docs[k] for k in sparse}, **docs})
         except Exception as exc:
             log.warning("BGE fallback %s", type(exc).__name__)
             return sparse[:5], "fallback"

@@ -471,8 +471,12 @@ body {
   <select class="session-select" id="session-select" aria-label="切换或新建对话">
     <option value="">＋ 新对话</option>
   </select>
+  <button id="import-doc" type="button" style="white-space:nowrap;cursor:pointer;border:none;padding:6px;border-radius:8px">导入</button>
+  <input type="file" id="docfile" accept=".pdf,.md,.markdown" hidden>
   <select class="session-select" id="feedback" aria-label="反馈与工具记录">
     <option value="">反馈</option>
+    <option value="/资料">我的资料</option>
+    <option value="/学习效果">学习效果</option>
     <option value="/学习">学习助手</option>
     <option value="/复习计划">复习计划</option>
     <option value="/学习进度">学习进度</option>
@@ -489,7 +493,7 @@ body {
   <div class="welcome" id="welcome">
     <div class="welcome-avatar">🌟</div>
     <h2>你好，我是小柏</h2>
-    <p>从一段新对话开始吧。<br>各段对话共享你的长期记忆和待办。</p>
+    <p>试着说“今天接雨水看了题解才写出来”。<br>导入 PDF 或 Markdown 后，可以说“查一下资料里的快排”。</p>
     <div class="quick-actions">
       <div class="quick-btn" onclick="sendQuick('/帮助')">📖 使用帮助</div>
       <div class="quick-btn" onclick="sendQuick('今日待办')">📝 今日待办</div>
@@ -517,7 +521,24 @@ const toast = document.getElementById('toast');
 
 const picker = document.getElementById('session-select');
 const feedback = document.getElementById('feedback');
-feedback.addEventListener('change', async () => {
+const uploadBtn=document.getElementById('import-doc'), fileInput=document.getElementById('docfile');
+uploadBtn.onclick=()=>fileInput.click();
+fileInput.onchange=async()=>{
+  const f=fileInput.files[0]; if(!f)return;
+  fileInput.value='';
+  if(f.size>900000)return showToast('文件不能超过 900 KB');
+  if(!confirm('导入 '+f.name+'？同名资料会被覆盖。'))return;
+  uploadBtn.disabled=true;
+  try{
+    const res=await fetch('/api/chat/document?name='+encodeURIComponent(f.name),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:f});
+    if(!res.ok)throw Error();
+    const data=await res.json();
+    addMessage('assistant','已导入 '+f.name+'，共 '+data.count+' 段。输入 /查资料 关键词 查看原文和出处。');
+    scrollToBottom();
+  }catch(e){showToast('导入失败，请检查文件名、页数、文件格式和文本层');}
+  finally{uploadBtn.disabled=false;}
+};
+feedback.addEventListener('change' , async () => {
   const command = feedback.value;
   feedback.value = '';
   if (!command || isWaiting) return;
@@ -901,4 +922,19 @@ def create_chat_router(*, auto_complete=True) -> APIRouter:
             ]
         }
 
+    @router.post("/api/chat/document")
+    async def add_document(request: Request, name: str):
+        from src.companion.study_plus import upload
+        _,_,memory=account(request)
+        if request.headers.get("content-type")!="application/octet-stream":
+            raise HTTPException(415)
+        buf=bytearray()
+        async for part in request.stream():
+            if len(buf)+len(part)>900000:
+                raise HTTPException(413)
+            buf.extend(part)
+        try:
+            return {"count":await upload(memory.managed,name,bytes(buf))}
+        except (ValueError,TimeoutError):
+            raise HTTPException(422,detail="Unsupported or oversized document")
     return router

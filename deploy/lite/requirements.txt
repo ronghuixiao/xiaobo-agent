@@ -5,3 +5,4 @@ httpx==0.28.1
 openai==2.32.0
 PyYAML==6.0.3
 aiosqlite==0.22.1
+pypdf==6.10.2
